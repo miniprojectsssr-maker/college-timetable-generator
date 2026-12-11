@@ -1,0 +1,1158 @@
+PROJECT: COLLEGE AUTOMATIC TIMETABLE GENERATOR
+
+Develop a complete, fully functional, dynamic, and professional web application named:
+
+COLLEGE AUTOMATIC TIMETABLE GENERATOR
+
+The application will help college administrators and lecturers generate accurate timetables automatically while preventing faculty, classroom, and laboratory clashes.
+
+I want the complete project with:
+
+- Python backend.
+- HTML, CSS, and JavaScript frontend.
+- SQLite database.
+- Automatic timetable generation.
+- Backend validation.
+- Faculty and subject management.
+- PDF and Excel exports.
+
+IMPORTANT:
+Build the complete working application. Do not provide incomplete code, pseudocode, inactive buttons, or features that are only displayed but not implemented.
+
+All frontend and backend features must be connected and functional.
+
+Do not hardcode faculty members, subjects, departments, or timetable assignments.
+
+==================================================
+
+1. TECHNOLOGY AND PROJECT STRUCTURE
+   ==================================================
+
+Use:
+
+- Frontend: HTML, CSS, JavaScript.
+- Backend: Python with Flask or FastAPI.
+- Database: SQLite.
+- Timetable algorithm: Google OR-Tools CP-SAT or another reliable constraint-solving algorithm.
+- PDF generation: ReportLab.
+- Excel generation: OpenPyXL.
+
+Use a clean project structure such as:
+
+college-timetable-generator/
+│
+├── frontend/
+│   ├── index.html
+│   ├── style.css
+│   └── script.js
+│
+├── backend/
+│   ├── main.py
+│   ├── database.py
+│   ├── timetable_generator.py
+│   ├── validator.py
+│   └── requirements.txt
+│
+├── tests/
+│   └── test_validator.py
+│
+└── README.md
+
+All files must be connected correctly.
+
+==================================================
+2. DASHBOARD
+
+Create a professional dashboard containing:
+
+1. Create New Timetable.
+2. Continue Previous Setup.
+3. Manage Departments.
+4. Manage Faculty.
+5. Manage Subjects.
+6. View Saved Timetables.
+
+Use a modern, clean, attractive, and responsive interface.
+
+The application must be simple to operate, even for someone without technical knowledge.
+
+==================================================
+3. STEP-BY-STEP INPUT SYSTEM
+
+The application must ask ONE question at a time.
+
+Do not display all questions in one large form.
+
+Use:
+
+- Dropdowns.
+- Checkboxes.
+- Selection buttons.
+- Input fields only when necessary.
+- Back and Next buttons.
+- Progress indicators.
+
+Example:
+
+Step 1 of 10 – Department Details.
+
+After the user answers, move to the next question.
+
+Allow the user to return to any previous step and change their answers without losing previously entered information.
+
+==================================================
+4. DEPARTMENT, SEMESTER AND SECTION SELECTION
+
+Allow the user to select or enter any department.
+
+Examples:
+
+- CSE.
+- ECE.
+- AI/ML.
+- Civil.
+- Mechanical.
+- Any custom department.
+
+Do not restrict the application to these examples.
+
+There are eight engineering semesters.
+
+Ask the user to choose:
+
+- Odd semesters: 1, 3, 5, 7.
+- Even semesters: 2, 4, 6, 8.
+- Both: 1, 2, 3, 4, 5, 6, 7, 8.
+
+Allow individual semester selection within the chosen group.
+
+For each selected semester, ask:
+
+- Number of sections.
+- Section names, such as A, B, C, etc.
+
+Generate all selected semesters and sections together.
+
+The application should initially create a timetable for one department at a time. The user can create another department's timetable separately.
+
+==================================================
+5. FACULTY MANAGEMENT – ADD, EDIT AND DELETE
+
+Create a separate Faculty Management section.
+
+The user must be able to:
+
+1. Add new faculty.
+2. View all saved faculty.
+3. Edit faculty details.
+4. Delete faculty.
+5. Search faculty by name or ID.
+6. Select existing faculty while creating a timetable.
+
+Faculty information should include:
+
+- Faculty ID.
+- Faculty name.
+- Department.
+- Subjects they can teach.
+- Available days.
+- Available time slots.
+- Unavailable days or periods.
+- Optional preferences.
+
+Permanent Faculty Saving
+
+Whenever a new faculty member is added, save the details permanently in SQLite.
+
+Do not save faculty only in temporary frontend variables.
+
+Faculty must remain available:
+
+- After browser refresh.
+- After closing and reopening the application.
+- When creating another timetable.
+- When returning to previous steps.
+- When assigning faculty to another semester or section.
+
+When faculty details are edited, update the database.
+
+When faculty are deleted, check whether they are being used in existing timetables. Show a confirmation warning before deletion.
+
+Prevent accidental deletion of faculty used in confirmed timetables.
+
+Prevent duplicate faculty records.
+
+Use unique faculty IDs wherever available. If IDs are not available, check possible duplicates and ask the user to confirm when identity is uncertain.
+
+==================================================
+6. SUBJECT MANAGEMENT – ADD, EDIT AND DELETE
+
+Create a separate Subject Management section.
+
+The user must be able to:
+
+1. Add new subjects.
+2. View all saved subjects.
+3. Edit subjects.
+4. Delete subjects.
+5. Search subjects by name or code.
+6. Reuse saved subjects in future timetable setups.
+
+Subject information should include:
+
+- Subject name.
+- Subject code.
+- Department.
+- Semester.
+- Subject type: Theory, Lab, Practical, or Project.
+- Weekly hours.
+- Assigned faculty.
+- Classroom or laboratory.
+- Optional preferences.
+
+Permanent Subject Saving
+
+Whenever a new subject is added, save it permanently in SQLite.
+
+It must remain available after:
+
+- Browser refresh.
+- Closing and reopening the application.
+- Creating another timetable.
+- Returning to previous steps.
+
+When a subject is edited, update the database.
+
+Before deleting a subject, check whether it is being used in existing timetables and show a confirmation warning.
+
+Do not accidentally delete unrelated records.
+
+Separate subject master details from individual timetable assignments.
+
+For example, CN may be saved once and reused in different semesters or sections. Its faculty, weekly hours, and timetable assignment must be stored separately for each relevant class.
+
+==================================================
+7. ADD FACULTY OR SUBJECT DURING TIMETABLE CREATION
+
+While creating a timetable, provide:
+
++ ADD NEW FACULTY
+
++ ADD NEW SUBJECT
+
+The user must not have to restart the timetable setup to add something.
+
+When a new faculty member or subject is added:
+
+1. Open the appropriate form.
+2. Save the information permanently in SQLite.
+3. Return to the exact previous step.
+4. Refresh the faculty or subject dropdown automatically.
+5. Make the new record available for selection.
+6. Preserve all other entered information.
+
+The user must also be able to edit and delete saved faculty and subjects through their management sections.
+
+==================================================
+8. SUBJECT AND FACULTY ASSIGNMENTS
+
+For each semester and section, collect:
+
+- Subject name and code.
+- Subject type.
+- Assigned faculty.
+- Weekly hours.
+- Classroom or laboratory.
+- Optional preferences.
+
+Allow multiple subjects and faculty.
+
+Allow the same subject to be assigned to different sections.
+
+Allow the same faculty member to teach different subjects in different classes.
+
+Do not assume that one faculty member teaches only one subject.
+
+==================================================
+9. FIXED DAILY TIMETABLE SCHEDULE – VERY IMPORTANT
+
+The daily timetable must use the following default schedule.
+
+These timings must be automatically configured by the application.
+
+Do not ask the user to manually add or select the morning break or lunch break.
+
+Fixed College Timings
+
+College start time: 9:00 AM.
+
+College closing time: 4:00 PM.
+
+Class duration: 60 minutes.
+
+Morning break: 11:00 AM – 11:15 AM.
+
+Lunch break: 1:15 PM – 2:00 PM.
+
+Exact Daily Timetable
+
+Period| Time| Type
+Period 1| 9:00–10:00 AM| Teaching
+Period 2| 10:00–11:00 AM| Teaching
+Morning Break| 11:00–11:15 AM| BREAK
+Period 3| 11:15 AM–12:15 PM| Teaching
+Period 4| 12:15–1:15 PM| Teaching
+Lunch| 1:15–2:00 PM| LUNCH
+Period 5| 2:00–3:00 PM| Teaching
+Period 6| 3:00–4:00 PM| Teaching
+
+There are exactly SIX teaching periods per day.
+
+The morning break and lunch are NOT teaching periods.
+
+Mandatory Rules
+
+1. Morning break must always be 11:00–11:15 AM.
+2. Lunch must always be 1:15–2:00 PM.
+3. Both must be automatically displayed.
+4. No classes can be scheduled during either break.
+5. The user must not have to manually select break periods.
+6. The break and lunch timings must not accidentally change during timetable generation.
+7. Faculty relaxation calculations must not count the 15-minute break or lunch as a full one-hour free teaching period.
+
+Do not use the confusing option "Periods per day including breaks" as a way of calculating teaching periods.
+
+Use six teaching periods and two fixed non-teaching intervals.
+
+Working Days
+
+Default working days:
+
+- Monday.
+- Tuesday.
+- Wednesday.
+- Thursday.
+- Friday.
+
+Saturday:
+
+- Keep Saturday visible in the timetable.
+- By default, display AICTE ACTIVITY.
+- Allow the user to enable regular Saturday classes if required.
+- If Saturday classes are enabled, allow the user to select the applicable teaching periods.
+
+Sunday:
+
+- No regular classes.
+
+The application may allow the user to select working days, but the fixed morning break and lunch timings must remain unchanged.
+
+==================================================
+10. TIMETABLE ORIENTATION – DAYS VERTICAL, TIME HORIZONTAL
+
+This is mandatory.
+
+The timetable must have:
+
+- DAYS VERTICALLY in rows.
+- TIME SLOTS HORIZONTALLY in columns.
+
+Example:
+
+DAY| 9:00–10:00| 10:00–11:00| 11:00–11:15| 11:15–12:15| 12:15–1:15| 1:15–2:00| 2:00–3:00| 3:00–4:00
+Monday| Subject| Subject| BREAK| Subject| Subject| LUNCH| Subject| Subject
+Tuesday| Subject| Subject| BREAK| Subject| Subject| LUNCH| Subject| Subject
+Wednesday| Subject| Subject| BREAK| Subject| Subject| LUNCH| Subject| Subject
+Thursday| Subject| Subject| BREAK| Subject| Subject| LUNCH| Subject| Subject
+Friday| Subject| Subject| BREAK| Subject| Subject| LUNCH| Subject| Subject
+Saturday| AICTE ACTIVITY| AICTE ACTIVITY| BREAK| AICTE ACTIVITY| AICTE ACTIVITY| LUNCH| AICTE ACTIVITY| AICTE ACTIVITY
+
+This is the exact required orientation.
+
+Do not reverse it.
+
+Do not display time vertically and days horizontally.
+
+Use this orientation in:
+
+- Sample timetable.
+- Final timetable.
+- PDF.
+- Excel.
+- Print view.
+
+For lab sessions occupying two periods, display a visually merged cell across the two corresponding teaching slots where appropriate.
+
+==================================================
+11. GLOBAL FACULTY CLASH PREVENTION – MOST IMPORTANT RULE
+
+This is a mandatory rule.
+
+The application must consider every faculty member across the entire selected department while generating the timetable.
+
+A faculty member may teach:
+
+- Subject A in Semester 2, Section A.
+- Subject U in Semester 4, Section B.
+- Subject X in Semester 6, Section A.
+- Other subjects in any selected class.
+
+This is completely allowed.
+
+However, the same faculty member must NEVER be assigned to two classes at the same day and time.
+
+This applies even if:
+
+- The subjects are different.
+- The semesters are different.
+- The sections are different.
+- The faculty teaches different years.
+- One class is theory and another is lab or practical.
+- The rooms are different.
+
+Example
+
+Staff A teaches Subject A in 2nd Semester, Section A.
+
+Staff A can also teach Subject U in 4th Semester, Section B.
+
+However, if Staff A is teaching Subject A on Monday from 9:00–10:00 AM, Staff A cannot teach Subject U in any other section or semester on Monday from 9:00–10:00 AM.
+
+The system must find another available period for Subject U.
+
+Mandatory identification
+
+Use a unique faculty ID to identify each faculty member.
+
+Do not identify faculty by subject name.
+
+The clash-checking key must be:
+
+FACULTY ID + DAY + TIME SLOT.
+
+Check this across:
+
+- Every selected semester.
+- Every section.
+- Every subject.
+- Every theory class.
+- Every lab.
+- Every practical session.
+
+Generate all selected semesters and sections together using global constraints.
+
+Do not generate each semester independently and combine the results afterward.
+
+The same faculty member must never have overlapping classes.
+
+Enforce this in both the timetable generation algorithm and the backend validator.
+
+==================================================
+12. FACULTY RELAXATION TIME – ONE HOUR IF POSSIBLE
+
+I want the timetable to consider faculty comfort.
+
+Whenever a faculty member completes one class, try to provide at least ONE FULL FREE TEACHING PERIOD (60 minutes) before assigning that faculty member to the next class.
+
+Example
+
+Staff A:
+
+- 9:00–10:00 AM: Subject A.
+- 10:00–11:00 AM: Preferably free.
+- 11:15 AM–12:15 PM: Subject U.
+
+Try to provide this one-hour gap wherever possible.
+
+Apply this preference across all semesters, sections, and subjects.
+
+Important rules:
+
+1. Try to provide one full free teaching period between classes of the same faculty member.
+2. Apply even when the faculty member teaches different subjects.
+3. The 15-minute morning break does not count as a one-hour rest period.
+4. Lunch does not count as a one-hour free teaching period.
+5. Prefer a free teaching slot between consecutive assignments on the same day.
+6. Avoid too many consecutive classes for the same faculty member.
+7. Distribute faculty workload fairly throughout the week.
+
+This is NOT compulsory.
+
+Treat faculty relaxation as a SOFT CONSTRAINT.
+
+Mandatory rules always have higher priority.
+
+If one-hour relaxation cannot be provided, the generator may schedule consecutive classes.
+
+Do not reject a valid timetable just because a faculty member cannot receive a one-hour gap.
+
+Do not change weekly subject hours or faculty assignments just to satisfy this preference.
+
+Use weighted optimization to:
+
+- Reward one-hour free teaching periods.
+- Penalize immediately consecutive classes.
+- Reduce long continuous teaching sessions.
+- Distribute workload fairly.
+
+Apply this optimization across the complete selected department timetable.
+
+Display a faculty workload report containing:
+
+- Faculty name.
+- Classes per day.
+- Total weekly teaching hours.
+- Consecutive teaching periods.
+- Relaxation periods achieved.
+
+If the preference cannot be satisfied, display an informational warning, not a mandatory validation error.
+
+==================================================
+13. LABORATORY AND PRACTICAL RULES
+
+A normal lab session must occupy TWO consecutive one-hour teaching periods.
+
+Example:
+
+Monday, 9:00–11:00 AM.
+
+Rules:
+
+- Reserve both periods.
+- Use the same faculty throughout the lab.
+- Reserve the same laboratory for both periods.
+- Do not assign another class to the faculty during either period.
+- Do not assign another class to the same laboratory during either period.
+- Do not place morning break or lunch between the two lab periods.
+- Support multiple laboratories and practical subjects.
+
+Allow different lab durations only if the user explicitly specifies them.
+
+Consider faculty relaxation after labs as well.
+
+==================================================
+14. OTHER TIMETABLE CLASH RULES
+
+Prevent:
+
+1. Two subjects in the same section at the same time.
+2. One faculty member teaching two classes at the same time.
+3. Two classes using the same classroom at the same time.
+4. Two classes using the same laboratory at the same time.
+5. Faculty assignments during unavailable periods.
+6. Incorrect weekly subject hours.
+7. Overlapping lab sessions.
+8. Classes during morning break or lunch.
+9. Sunday regular classes.
+
+Check the entire timetable, not just the currently displayed semester.
+
+==================================================
+15. TIMETABLE GENERATION ALGORITHM
+
+Use Google OR-Tools CP-SAT or another reliable constraint-solving algorithm.
+
+Treat timetable generation as a Constraint Satisfaction Problem.
+
+Hard constraints
+
+1. Global faculty clash prevention.
+2. Section clash prevention.
+3. Classroom clash prevention.
+4. Laboratory clash prevention.
+5. Faculty availability.
+6. Exact weekly subject hours.
+7. Consecutive lab periods.
+8. Fixed morning break.
+9. Fixed lunch break.
+10. Saturday configuration.
+11. No Sunday regular classes.
+12. All selected semesters and sections together.
+
+Soft constraints
+
+1. One-hour faculty relaxation wherever possible.
+2. Avoid consecutive faculty classes.
+3. Avoid excessive continuous teaching.
+4. Fair faculty workload distribution.
+5. Fair subject distribution.
+6. Avoid unnecessary consecutive classes of the same subject.
+7. Respect faculty preferences.
+8. Avoid unnecessary gaps when possible.
+
+Hard constraints must never be broken to satisfy soft constraints.
+
+If no valid timetable is possible, explain the actual reason.
+
+Never create an invalid timetable simply to display a result.
+
+==================================================
+16. REVIEW INPUTS BEFORE GENERATION
+
+After collecting all information, show a complete review page.
+
+Display:
+
+- Department.
+- Semesters.
+- Sections.
+- Subjects.
+- Faculty assignments.
+- Weekly hours.
+- Subject types.
+- Rooms and laboratories.
+- Faculty availability.
+- Working days.
+- Fixed morning break.
+- Fixed lunch break.
+- Faculty relaxation preference.
+
+Provide Edit buttons for every category.
+
+The user must be able to correct information before generating the timetable.
+
+==================================================
+17. SAMPLE TIMETABLE
+
+After the user approves all inputs, generate a sample timetable.
+
+Clearly label:
+
+SAMPLE TIMETABLE – NOT FINAL.
+
+Display:
+
+- Semester-wise timetable.
+- Section-wise timetable.
+- Faculty-wise timetable.
+- Overall timetable.
+
+Use actual entered information and saved database records.
+
+Days must be vertical and time slots horizontal.
+
+Morning break and lunch must automatically appear at their fixed timings.
+
+Do not use hardcoded sample subjects or faculty.
+
+==================================================
+18. BACK BUTTON AND EXACT RESUME FUNCTIONALITY
+
+This feature is mandatory.
+
+The user must be able to go back from the sample timetable to any previous question or category.
+
+Provide:
+
+- Back.
+- Edit Department.
+- Edit Semester.
+- Edit Sections.
+- Edit Subjects.
+- Edit Faculty.
+- Edit Availability.
+- Edit Rooms and Laboratories.
+- Edit Timetable Settings.
+
+If the user wants to make a last-minute change from the sample timetable, allow them to return directly to the relevant step.
+
+Going backward must NOT restart the application.
+
+Do not erase previously entered information.
+
+When the user clicks Back:
+
+- Return to the exact previous step or selected category.
+- Preserve all previously entered values.
+- Preserve saved faculty and subjects.
+
+When the user clicks Next:
+
+- Continue from where they left.
+- Do not ask the same questions again.
+- Keep all previously entered information.
+
+Save:
+
+- Current workflow step.
+- Department information.
+- Semester selection.
+- Sections.
+- Subject information.
+- Faculty assignments.
+- Availability.
+- Rooms.
+- Sample timetable.
+- Manual timetable edits.
+- Validation state.
+
+Use SQLite for backend persistence and localStorage as additional frontend support.
+
+Browser refresh
+
+If the user refreshes the page or closes and reopens the application, restore:
+
+- Previous setup.
+- Exact current step.
+- Previously entered answers.
+- Saved subjects and faculty.
+- Sample timetable, if still valid.
+
+Show Continue Previous Setup on the dashboard.
+
+Do not automatically restart the wizard.
+
+Allow the user to start a new setup only when explicitly requested.
+
+==================================================
+19. EDITING THE SAMPLE TIMETABLE
+
+Allow the user to edit the sample timetable.
+
+The user must be able to:
+
+- Change a subject's day.
+- Change a subject's time.
+- Change faculty.
+- Change room or laboratory.
+- Move classes to another available period.
+- Regenerate the timetable.
+
+When an edit is made, validate it using the Python backend.
+
+If the edit creates a conflict:
+
+- Reject the invalid change.
+- Explain the exact conflict.
+- Show the faculty, subject, semester, section, day, and time involved.
+- Suggest possible alternatives.
+
+Also check whether the edit affects faculty relaxation preferences.
+
+Do not silently move unrelated classes.
+
+If the user regenerates the timetable after manual edits, ask whether to retain manual changes as fixed assignments or discard them.
+
+Never discard manual changes without confirmation.
+
+If the user changes earlier inputs, mark the old sample as OUTDATED.
+
+Generate and validate a new sample before allowing final confirmation.
+
+==================================================
+20. BACKEND VALIDATION – MANDATORY
+
+Create a separate Python file:
+
+validator.py
+
+Backend validation must be the source of truth.
+
+Do not depend only on JavaScript validation.
+
+The backend must independently validate the entire timetable across all selected semesters and sections.
+
+Validate:
+
+1. Global faculty clashes.
+2. Section clashes.
+3. Classroom clashes.
+4. Laboratory clashes.
+5. Faculty availability.
+6. Exact weekly hours.
+7. Lab duration.
+8. Consecutive lab periods.
+9. Missing or invalid data.
+10. Fixed morning break.
+11. Fixed lunch break.
+12. Saturday configuration.
+13. Sunday restrictions.
+14. Invalid faculty assignments.
+15. Invalid subject assignments.
+
+Global faculty validation
+
+For every timetable entry, identify:
+
+- Faculty ID.
+- Day.
+- Occupied time slots.
+- Department.
+- Semester.
+- Section.
+- Subject.
+
+If the same faculty ID appears in two overlapping assignments, report a faculty clash regardless of subject, semester, section, or year.
+
+For labs, check every occupied period.
+
+Fixed break validation
+
+Reject any assignment that overlaps:
+
+- 11:00–11:15 AM.
+- 1:15–2:00 PM.
+
+These intervals must always be non-teaching intervals.
+
+Faculty relaxation validation
+
+The one-hour relaxation preference is not a mandatory validation rule.
+
+Do not report a failure to achieve faculty relaxation as a hard error.
+
+Report it only as an optional warning or informational item.
+
+Run backend validation:
+
+- After input submission.
+- Before timetable generation.
+- After timetable generation.
+- After manual edits.
+- After regeneration.
+- Before final confirmation.
+- Before final PDF export.
+- Before final Excel export.
+
+Every API that changes timetable data must perform the appropriate validation.
+
+==================================================
+21. DETAILED ERROR REPORTING
+
+Never show vague messages such as "Something went wrong."
+
+Return structured JSON:
+
+{
+"valid": false,
+"total_errors": 1,
+"errors": [],
+"warnings": []
+}
+
+Each error must include:
+
+- Error code.
+- Error category.
+- Clear message.
+- Faculty ID and name where applicable.
+- First assignment.
+- Second assignment.
+- Day.
+- Time.
+- Suggested correction.
+
+Example:
+
+FACULTY CLASH DETECTED
+
+Faculty: Staff A
+
+First assignment:
+Department: CSE
+Semester: 2
+Section: A
+Subject: CN
+Time: Monday, 9:00–10:00 AM.
+
+Second assignment:
+Department: CSE
+Semester: 4
+Section: B
+Subject: DBMS
+Time: Monday, 9:00–10:00 AM.
+
+Reason:
+The same faculty member has been assigned to two different classes at the same time.
+
+Suggestion:
+Move one class to another available period or assign another available faculty member.
+
+Display similar detailed errors for:
+
+- Section clashes.
+- Classroom clashes.
+- Laboratory clashes.
+- Availability conflicts.
+- Weekly-hour errors.
+- Break and lunch violations.
+
+Use:
+
+- Red for errors.
+- Orange for warnings.
+- Green for successful validation.
+- Blue for information.
+
+Faculty relaxation warnings must be orange or informational, not red errors.
+
+Allow the user to click an error and navigate to the relevant form or timetable cell.
+
+Only display:
+
+VALIDATION SUCCESSFUL! NO CONFLICTS DETECTED.
+
+after the backend actually verifies the complete timetable.
+
+==================================================
+22. FINAL TIMETABLE CONFIRMATION
+
+After checking the sample timetable, provide:
+
+CONFIRM AS FINAL TIMETABLE.
+
+Do not finalize automatically.
+
+Before confirmation:
+
+- Run complete backend validation.
+- Check global faculty clashes.
+- Check sections.
+- Check rooms and laboratories.
+- Check weekly hours.
+- Check lab periods.
+- Check fixed breaks.
+- Check Saturday and Sunday rules.
+- Ensure the sample is not outdated.
+- Ensure the sample is based on the latest approved inputs.
+
+Faculty relaxation is a preference and must not prevent confirmation when all mandatory constraints are satisfied.
+
+The final timetable must exactly match the latest approved sample.
+
+==================================================
+23. PDF, EXCEL AND PRINT OPTIONS
+
+After successful final confirmation, provide:
+
+- Download PDF.
+- Download Excel.
+- Print Timetable.
+
+PDF
+
+Use ReportLab.
+
+Include:
+
+- College name if entered.
+- Department.
+- Semester.
+- Section.
+- Timetable.
+- Optional faculty information.
+
+Excel
+
+Use OpenPyXL.
+
+Create:
+
+- Separate sheets for each semester and section.
+- Faculty-wise timetable.
+- Overall timetable.
+- Optional faculty workload report.
+
+IMPORTANT:
+
+In PDF, Excel, and print view:
+
+- Days must be vertical.
+- Time slots must be horizontal.
+- Morning break must appear at 11:00–11:15 AM.
+- Lunch must appear at 1:15–2:00 PM.
+
+Sample exports must clearly display SAMPLE – NOT FINAL.
+
+Do not allow an outdated or unconfirmed sample to be exported as final.
+
+==================================================
+24. DATABASE AND PERMANENT STORAGE
+
+Use SQLite as the permanent database.
+
+Create suitable tables for:
+
+- Departments.
+- Faculty.
+- Subjects.
+- Faculty-subject relationships.
+- Rooms.
+- Laboratories.
+- Timetable setups.
+- Semesters.
+- Sections.
+- Subject assignments.
+- Timetable entries.
+- Workflow progress.
+- Manual edits.
+- Finalized timetables.
+
+Use proper primary keys, foreign keys, and database relationships.
+
+Mandatory requirements:
+
+- New faculty must be permanently saved.
+- New subjects must be permanently saved.
+- Edited faculty information must be updated.
+- Edited subject information must be updated.
+- Deleted records must be handled safely.
+- Saved faculty must be reusable.
+- Saved subjects must be reusable.
+- Timetable progress must survive browser refresh and application restart.
+- Avoid duplicate records.
+- Do not overwrite unrelated information.
+
+Separate faculty master records from faculty timetable assignments.
+
+Separate subject master records from subject timetable assignments.
+
+Store fixed daily break and lunch configuration consistently so that the backend and frontend always use the same timings.
+
+==================================================
+25. REQUIRED BACKEND API
+
+Implement suitable endpoints for:
+
+Faculty
+
+- Add faculty.
+- Get all faculty.
+- Update faculty.
+- Delete faculty.
+
+Subjects
+
+- Add subject.
+- Get all subjects.
+- Update subject.
+- Delete subject.
+
+Timetable
+
+- Save workflow progress.
+- Retrieve previous progress.
+- Validate inputs.
+- Generate sample timetable.
+- Validate timetable.
+- Edit timetable.
+- Regenerate timetable.
+- Confirm final timetable.
+- Export PDF.
+- Export Excel.
+
+You may use different endpoint names if all equivalent functionality is implemented.
+
+Use proper HTTP status codes and clear error messages.
+
+==================================================
+26. TESTING REQUIREMENTS
+
+Create and execute tests for:
+
+1. Same faculty teaching different subjects in different semesters at the same time.
+2. Same faculty teaching the same subject in different sections at the same time.
+3. Same faculty teaching different subjects in different sections at the same time.
+4. Same faculty teaching theory and lab at overlapping times.
+5. Same faculty teaching Subject A in Class X and Subject U in Class Y at different times.
+6. Section clash.
+7. Classroom clash.
+8. Laboratory clash.
+9. Faculty unavailable period.
+10. Incorrect weekly hours.
+11. Nonconsecutive lab periods.
+12. Morning break violation.
+13. Lunch violation.
+14. Saturday configuration.
+15. Sunday class restriction.
+16. Valid timetable.
+17. Adding faculty and verifying permanent database saving.
+18. Adding subjects and verifying permanent database saving.
+19. Editing faculty and verifying the update.
+20. Editing subjects and verifying the update.
+21. Deleting faculty safely.
+22. Deleting subjects safely.
+23. Reusing saved faculty in a new timetable.
+24. Reusing saved subjects in a new timetable.
+25. Back navigation preserves information.
+26. Forward navigation preserves information.
+27. Adding faculty during timetable creation.
+28. Adding subjects during timetable creation.
+29. Editing faculty from sample preview.
+30. Editing subjects from sample preview.
+31. Refresh restores the exact previous step.
+32. Outdated sample handling.
+33. Invalid final timetable rejection.
+34. Final export matches the latest confirmed timetable.
+35. Days appear vertically and time horizontally.
+36. Morning break is automatically fixed at 11:00–11:15 AM.
+37. Lunch is automatically fixed at 1:15–2:00 PM.
+38. No manual break selection is required.
+39. Faculty relaxation is optimized when possible.
+40. Consecutive faculty classes are allowed when relaxation cannot be satisfied.
+41. Faculty relaxation never overrides mandatory constraints.
+42. Different subjects taught by the same faculty are checked globally.
+43. Faculty workload report is accurate.
+
+Do not claim tests passed unless they have actually been executed.
+
+==================================================
+27. FINAL DEVELOPMENT INSTRUCTIONS
+
+Build the complete application with every feature described above.
+
+Do not leave any buttons inactive.
+
+Every button, dropdown, form, edit option, delete option, navigation control, and export option must work.
+
+Before finishing, verify that:
+
+1. The user can create a timetable for any department.
+2. The user can select odd, even, or both semesters.
+3. The user can add multiple sections.
+4. The user can add faculty.
+5. The user can edit faculty.
+6. The user can delete faculty.
+7. The user can add subjects.
+8. The user can edit subjects.
+9. The user can delete subjects.
+10. New faculty and subjects are permanently saved.
+11. Saved faculty and subjects can be reused.
+12. Faculty can teach different subjects in different classes.
+13. The same faculty can never have overlapping classes anywhere in the selected department timetable.
+14. All semesters and sections are checked together.
+15. The generator tries to provide one hour of faculty relaxation wherever possible.
+16. Faculty relaxation is optional, not compulsory.
+17. Morning break is automatically fixed at 11:00–11:15 AM.
+18. Lunch is automatically fixed at 1:15–2:00 PM.
+19. The user does not need to add breaks manually.
+20. There are six teaching periods per day.
+21. Days are displayed vertically.
+22. Time slots are displayed horizontally.
+23. The user can go backward without losing information.
+24. The user can continue from the exact previous step.
+25. Browser refresh does not erase progress.
+26. The sample timetable can be edited.
+27. Backend validation detects all mandatory conflicts.
+28. Final confirmation is possible only after successful validation.
+29. PDF, Excel, and print options work correctly.
+
+Provide:
+
+- Complete code for every file.
+- requirements.txt.
+- README.md.
+- Installation instructions.
+- Database setup instructions.
+- Exact commands to run the application.
+- Actual test results.
+
+If the response becomes too long, provide all files in clearly numbered parts.
+
+Do not skip any file.
+
+Do not use placeholders such as "add your code here."
+
+Do not provide only selected code snippets.
+
+The final result must be a complete, connected, runnable project.

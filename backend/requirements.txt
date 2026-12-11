@@ -1,0 +1,7 @@
+# Python 3.10+ standard library is used for zero-dependency execution (sqlite3, http.server, json, unittest, zipfile, zlib).
+# Compatible reference libraries for extended deployments:
+# fastapi>=0.110.0
+# uvicorn>=0.27.0
+# ortools>=9.9.0
+# reportlab>=4.1.0
+# openpyxl>=3.1.2

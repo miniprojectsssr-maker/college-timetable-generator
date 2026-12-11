@@ -1,0 +1,6 @@
+{
+  "name": "College Automatic Timetable Generator",
+  "description": "Automatic college timetable generator with global faculty clash prevention, separate lab days, backend validation, and PDF/Excel exports.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
