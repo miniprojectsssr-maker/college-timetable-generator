@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { ApiError, api, apiUrl } from '../api';
+import { ApiError, api } from '../api';
 import {
   DEFAULT_WORKING_DAYS,
   TEACHING_PERIOD_LABELS,
@@ -212,7 +212,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     formLabDur,
   ]);
 
-  // Automatic debounced persistence so every typed/spoken/selected input is saved in SQLite and never lost
+  // Automatic debounced persistence so every typed/spoken/selected input is saved in Firebase Firestore and never lost
   useEffect(() => {
     if (hydratedSetupIdRef.current !== setup.id) return;
     if (step === 11) {
@@ -297,12 +297,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         assignments: s.assignments,
       };
       if (useKeepAlive) {
-        void fetch(apiUrl('/api/setups/progress'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          keepalive: true,
-        }).catch(() => {});
+        void api.saveProgress(payload).catch(() => {});
         return;
       }
       void api
@@ -323,7 +318,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     };
   }, []);
 
-  // Persist to SQLite + localStorage mirror
+  // Persist to Firebase Firestore + localStorage mirror
   const persistStep = async (targetStep: number, overrideAssignments?: SubjectAssignment[]) => {
     setSaving(true);
     setError('');
@@ -834,7 +829,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   Verify Saved Faculty Members
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Saved faculty members remain permanently in SQLite and can be reused across any semester or section.
+                  Saved faculty members remain permanently in Firebase Firestore and can be reused across any semester or section.
                 </p>
               </div>
               <button

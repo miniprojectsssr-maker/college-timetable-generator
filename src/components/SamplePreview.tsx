@@ -13,7 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { ApiError, api, apiUrl } from '../api';
+import { ApiError, api } from '../api';
 import type {
   Faculty,
   FinalizedTimetable,
@@ -358,20 +358,22 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={apiUrl(`/api/setups/${encodeURIComponent(setup.id)}/export/pdf`)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg"
+          <button
+            type="button"
+            onClick={() => void api.exportSamplePdf(setup, validation)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
           >
             <FileText className="w-4 h-4 text-red-600 dark:text-red-400" />
             Export Sample PDF
-          </a>
-          <a
-            href={apiUrl(`/api/setups/${encodeURIComponent(setup.id)}/export/excel`)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg"
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.exportSampleExcel(setup, validation)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             Export Sample Excel
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => window.print()}

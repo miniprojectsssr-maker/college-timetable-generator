@@ -44,6 +44,296 @@ class TimetableService:
             {int(r["id"]): r for r in rooms_list},
         )
 
+    def _maps_from_payload(
+        self, payload: Dict[str, Any]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[int, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
+        faculty_list = payload.get("faculty") or []
+        subjects_list = payload.get("subjects") or []
+        rooms_list = payload.get("rooms") or []
+        return (
+            {str(f["faculty_id"]): f for f in faculty_list},
+            {int(s["id"]): s for s in subjects_list},
+            {int(r["id"]): r for r in rooms_list},
+        )
+
+    def compute_validate_inputs(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        setup = payload.get("setup") or {}
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        return validate_inputs(setup, fac_map, subj_map, room_map)
+
+    def compute_validate_timetable(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        setup = payload.get("setup") or {}
+        entries = payload.get("entries") if payload.get("entries") is not None else (setup.get("entries") or [])
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        return validate_timetable(setup, entries, fac_map, subj_map, room_map)
+
+    def compute_generate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        setup = payload.get("setup") or {}
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        res = generate_timetable(setup, fac_map, subj_map, room_map)
+        if not res["success"]:
+            return res
+        sig_list = [list(item) for item in timetable_signature(res["entries"])]
+        return {
+            "success": True,
+            "message": res["message"],
+            "entries": res["entries"],
+            "validation": res["validation"],
+            "signature": sig_list,
+        }
+
+    def compute_edit_entry(self, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        setup = payload.get("setup") or {}
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        edit_req = payload.get("edit") or payload
+        entries = [dict(e) for e in (setup.get("entries") or [])]
+
+        sem = int(edit_req["semester"])
+        sec = str(edit_req["section"]).strip()
+        old_day = str(edit_req["old_day"])
+        old_p = int(edit_req["old_period_index"])
+        new_day = str(edit_req.get("new_day") or old_day)
+        new_p = int(edit_req.get("new_period_index") if edit_req.get("new_period_index") is not None else old_p)
+
+        target_idx = next(
+            (
+                i
+                for i, e in enumerate(entries)
+                if int(e["semester"]) == sem
+                and str(e["section"]).strip() == sec
+                and e["day"] == old_day
+                and int(e["period_index"]) == old_p
+            ),
+            None,
+        )
+        if target_idx is None:
+            return 404, {"error": "Target timetable entry not found."}
+
+        target = entries[target_idx]
+        new_fac_id = str(edit_req.get("new_faculty_id") or target["faculty_id"])
+        new_room_id = int(edit_req["new_room_id"]) if edit_req.get("new_room_id") else target.get("room_id")
+
+        if new_fac_id not in fac_map:
+            return 400, {"error": f"Faculty '{new_fac_id}' does not exist."}
+        if new_room_id is not None and int(new_room_id) not in room_map:
+            return 400, {"error": f"Room ID '{new_room_id}' does not exist."}
+
+        new_fac_name = fac_map[new_fac_id]["name"]
+        new_room_name = room_map[int(new_room_id)]["name"] if new_room_id else ""
+
+        is_lab_block = bool(target.get("is_lab")) and int(target.get("duration") or 1) == 2
+        if is_lab_block:
+            lab_sess_id = target.get("lab_session_id") or ""
+            group_indices = [
+                i
+                for i, e in enumerate(entries)
+                if int(e["semester"]) == sem
+                and str(e["section"]).strip() == sec
+                and e["day"] == old_day
+                and int(e["subject_id"]) == int(target["subject_id"])
+                and (
+                    (lab_sess_id and e.get("lab_session_id") == lab_sess_id)
+                    or abs(int(e["period_index"]) - old_p) <= 1
+                )
+            ]
+            matching_pair = next((pair for pair in VALID_LAB_PAIRS if pair[0] == new_p or pair[1] == new_p), None)
+            if not matching_pair:
+                return 409, {
+                    "valid": False,
+                    "error": "A 2-hour lab session must start at Period 1 (9:00 AM), Period 3 (11:15 AM), or Period 5 (2:00 PM).",
+                    "validation": {
+                        "valid": False,
+                        "total_errors": 1,
+                        "errors": [{
+                            "error_code": "LAB_BREAK_SPLIT",
+                            "category": "Consecutive Lab Periods",
+                            "message": "INVALID LAB TIME SLOT",
+                            "reason": "Lab sessions occupy 2 consecutive periods and cannot cross morning break or lunch.",
+                            "suggestion": "Choose 9:00–11:00 AM, 11:15 AM–1:15 PM, or 2:00–4:00 PM.",
+                        }],
+                        "warnings": [],
+                    },
+                    "suggestions": suggest_alternatives_for_entry(setup, entries, target, fac_map, subj_map, room_map),
+                }
+            if len(group_indices) == 2:
+                group_indices.sort(key=lambda idx: int(entries[idx]["period_index"]))
+                for offset, g_idx in enumerate(group_indices):
+                    p_val = matching_pair[offset]
+                    entries[g_idx]["day"] = new_day
+                    entries[g_idx]["period_index"] = p_val
+                    entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL[p_val]
+                    entries[g_idx]["faculty_id"] = new_fac_id
+                    entries[g_idx]["faculty_name"] = new_fac_name
+                    entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
+                    entries[g_idx]["room_name"] = new_room_name
+                    entries[g_idx]["is_manual_edit"] = True
+            else:
+                entries[target_idx]["day"] = new_day
+                entries[target_idx]["period_index"] = new_p
+                entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
+                entries[target_idx]["faculty_id"] = new_fac_id
+                entries[target_idx]["faculty_name"] = new_fac_name
+                entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
+                entries[target_idx]["room_name"] = new_room_name
+                entries[target_idx]["is_manual_edit"] = True
+        else:
+            entries[target_idx]["day"] = new_day
+            entries[target_idx]["period_index"] = new_p
+            entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
+            entries[target_idx]["faculty_id"] = new_fac_id
+            entries[target_idx]["faculty_name"] = new_fac_name
+            entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
+            entries[target_idx]["room_name"] = new_room_name
+            entries[target_idx]["is_manual_edit"] = True
+
+        validation = validate_timetable(setup, entries, fac_map, subj_map, room_map)
+        if not validation["valid"]:
+            suggestions = suggest_alternatives_for_entry(
+                setup, setup.get("entries") or [], target, fac_map, subj_map, room_map
+            )
+            return 409, {
+                "saved": False,
+                "valid": False,
+                "validation": validation,
+                "suggestions": suggestions,
+                "message": validation["errors"][0].get("message", "Conflict detected."),
+            }
+
+        return 200, {
+            "saved": True,
+            "valid": True,
+            "entries": entries,
+            "validation": validation,
+            "message": "Manual timetable edit validated and saved.",
+        }
+
+    def compute_regenerate(self, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        setup = payload.get("setup") or {}
+        mode = payload.get("mode")
+        has_manual = bool(setup.get("has_manual_edits"))
+
+        if has_manual and mode not in ("keep_manual", "discard_manual"):
+            return 409, {
+                "requires_manual_edit_decision": True,
+                "message": "Your current sample timetable contains manual edits. Choose how to proceed before regenerating.",
+                "options": ["keep_manual", "discard_manual"],
+            }
+
+        current_entries = setup.get("entries") or []
+        if not current_entries:
+            res = self.compute_generate(payload)
+            return (200 if res.get("success") else 400), res
+
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        current_sig = timetable_signature(current_entries)
+
+        setup_id = str(setup.get("id") or "stateless")
+        seen_list = self.seen_signatures.setdefault(setup_id, [])
+        for raw_sig in (payload.get("seen_signatures") or []):
+            sig_t = tuple(tuple(item) for item in raw_sig)
+            if sig_t not in seen_list:
+                seen_list.append(sig_t)
+        if current_sig not in seen_list:
+            seen_list.append(current_sig)
+
+        fixed_entries = (
+            [dict(e) for e in current_entries if e.get("is_manual_edit")]
+            if mode == "keep_manual"
+            else []
+        )
+
+        exclude_set = set(seen_list)
+        res = generate_timetable(
+            setup,
+            fac_map,
+            subj_map,
+            room_map,
+            exclude_signatures=exclude_set,
+            previous_entries=current_entries,
+            fixed_entries=fixed_entries,
+        )
+
+        if not res.get("success") and len(exclude_set) > 1:
+            res = generate_timetable(
+                setup,
+                fac_map,
+                subj_map,
+                room_map,
+                exclude_signatures={current_sig},
+                previous_entries=current_entries,
+                fixed_entries=fixed_entries,
+            )
+
+        if not res.get("success"):
+            current_validation = validate_timetable(setup, current_entries, fac_map, subj_map, room_map)
+            return 200, {
+                "regenerated": False,
+                "same_as_current": True,
+                "message": "No different valid timetable arrangement was found. Your current timetable has been retained.",
+                "entries": current_entries,
+                "validation": current_validation,
+            }
+
+        new_entries = res["entries"]
+        new_sig = timetable_signature(new_entries)
+        if new_sig == current_sig:
+            current_validation = validate_timetable(setup, current_entries, fac_map, subj_map, room_map)
+            return 200, {
+                "regenerated": False,
+                "same_as_current": True,
+                "message": "No different valid timetable arrangement was found. Your current timetable has been retained.",
+                "entries": current_entries,
+                "validation": current_validation,
+            }
+
+        if mode == "keep_manual" and fixed_entries:
+            fixed_keys = {
+                (int(fe["semester"]), str(fe["section"]), str(fe["day"]), int(fe["period_index"]))
+                for fe in fixed_entries
+            }
+            for ne in new_entries:
+                if (int(ne["semester"]), str(ne["section"]), str(ne["day"]), int(ne["period_index"])) in fixed_keys:
+                    ne["is_manual_edit"] = True
+
+        seen_list.append(new_sig)
+        return 200, {
+            "regenerated": True,
+            "same_as_current": False,
+            "message": "ANOTHER VALID TIMETABLE HAS BEEN GENERATED SUCCESSFULLY.",
+            "entries": new_entries,
+            "has_manual_edits": (mode == "keep_manual" and len(fixed_entries) > 0),
+            "clear_manual_edits": (mode != "keep_manual"),
+            "validation": res["validation"],
+        }
+
+    def compute_confirm_check(self, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        setup = payload.get("setup") or {}
+        if setup.get("sample_outdated"):
+            return 409, {
+                "confirmed": False,
+                "error": "Sample timetable is OUTDATED because earlier inputs were modified. Please regenerate and validate a new sample first.",
+            }
+        entries = setup.get("entries") or []
+        if not entries:
+            return 400, {
+                "confirmed": False,
+                "error": "No generated sample timetable entries found to confirm.",
+            }
+        fac_map, subj_map, room_map = self._maps_from_payload(payload)
+        validation = validate_timetable(setup, entries, fac_map, subj_map, room_map)
+        if not validation["valid"]:
+            return 409, {
+                "confirmed": False,
+                "error": "Cannot confirm final timetable: mandatory validation conflicts detected.",
+                "validation": validation,
+            }
+        return 200, {
+            "confirmed": True,
+            "message": "TIMETABLE CONFIRMED AS FINAL SUCCESSFULLY.",
+            "validation": validation,
+            "workload": validation.get("workload_report") or [],
+        }
+
     def validate_setup_inputs(self, setup_id: str) -> Dict[str, Any]:
         setup = self.db.get_setup(setup_id)
         if not setup:
@@ -418,10 +708,57 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         try:
             if method == "GET" and path == "/api/health":
-                return self._send_json(200, {"ok": True, "engine": "python-sqlite"})
+                return self._send_json(200, {"ok": True, "engine": "python-firebase-stateless"})
 
             if method == "GET" and path == "/api/schedule-config":
                 return self._send_json(200, db.get_schedule_config())
+
+            # ---- Stateless Compute Endpoints (for Firebase Firestore client) ----
+            if method == "POST" and path == "/api/compute/validate-inputs":
+                return self._send_json(200, SERVICE.compute_validate_inputs(self._read_json_body()))
+            if method == "POST" and path == "/api/compute/validate-timetable":
+                return self._send_json(200, SERVICE.compute_validate_timetable(self._read_json_body()))
+            if method == "POST" and path == "/api/compute/generate":
+                res = SERVICE.compute_generate(self._read_json_body())
+                return self._send_json(200 if res.get("success") else 422, res)
+            if method == "POST" and path == "/api/compute/edit-entry":
+                status, res = SERVICE.compute_edit_entry(self._read_json_body())
+                return self._send_json(status, res)
+            if method == "POST" and path == "/api/compute/regenerate":
+                status, res = SERVICE.compute_regenerate(self._read_json_body())
+                return self._send_json(status, res)
+            if method == "POST" and path == "/api/compute/confirm-check":
+                status, res = SERVICE.compute_confirm_check(self._read_json_body())
+                return self._send_json(status, res)
+            if method == "POST" and path == "/api/compute/export/pdf":
+                body = self._read_json_body()
+                setup = body.get("setup") or {}
+                entries = body.get("entries") if body.get("entries") is not None else (setup.get("entries") or [])
+                workload = body.get("workload") or []
+                is_sample = bool(body.get("is_sample", True))
+                if not entries:
+                    return self._send_json(400, {"error": "No timetable entries available to export."})
+                dept_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", setup.get("department") or "Timetable")
+                suffix = "SAMPLE" if is_sample else "FINAL"
+                pdf = generate_pdf_bytes(setup, entries, workload, is_sample=is_sample)
+                return self._send_bytes(200, "application/pdf", f"{dept_slug}_{suffix}_Timetable.pdf", pdf)
+            if method == "POST" and path == "/api/compute/export/excel":
+                body = self._read_json_body()
+                setup = body.get("setup") or {}
+                entries = body.get("entries") if body.get("entries") is not None else (setup.get("entries") or [])
+                workload = body.get("workload") or []
+                is_sample = bool(body.get("is_sample", True))
+                if not entries:
+                    return self._send_json(400, {"error": "No timetable entries available to export."})
+                dept_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", setup.get("department") or "Timetable")
+                suffix = "SAMPLE" if is_sample else "FINAL"
+                xlsx = generate_excel_bytes(setup, entries, workload, is_sample=is_sample)
+                return self._send_bytes(
+                    200,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    f"{dept_slug}_{suffix}_Timetable.xlsx",
+                    xlsx,
+                )
 
             # ---- Departments ----
             if method == "GET" and path == "/api/departments":

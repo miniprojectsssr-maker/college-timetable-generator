@@ -1,0 +1,365 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------- Reusable Hardened Primitives --------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // -------- Validation Blueprints --------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.uid, 1, 128)
+        && isValidString(data.email, 1, 254)
+        && isValidString(data.displayName, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data, userId) {
+      return data.keys().hasAll(['ownerId', 'numericId', 'name', 'code', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'numericId', 'name', 'code', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.numericId is int
+        && data.numericId > 0
+        && isValidString(data.name, 1, 120)
+        && isValidString(data.code, 0, 32)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data, userId) {
+      return data.keys().hasAll(['ownerId', 'numericId', 'name', 'roomType', 'department', 'capacity', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'numericId', 'name', 'roomType', 'department', 'capacity', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.numericId is int
+        && data.numericId > 0
+        && isValidString(data.name, 1, 120)
+        && data.roomType in ['Classroom', 'Laboratory']
+        && isValidString(data.department, 1, 120)
+        && data.capacity is int
+        && data.capacity >= 1
+        && data.capacity <= 2000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFaculty(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'facultyId', 'name', 'department',
+          'subjectsCanTeach', 'availableDays', 'availablePeriods',
+          'unavailableSlots', 'preferences', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'facultyId', 'name', 'department',
+          'subjectsCanTeach', 'availableDays', 'availablePeriods',
+          'unavailableSlots', 'preferences', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.facultyId, 1, 64)
+        && isValidString(data.name, 1, 120)
+        && isValidString(data.department, 1, 120)
+        && data.subjectsCanTeach is list
+        && data.subjectsCanTeach.size() <= 100
+        && (data.subjectsCanTeach.size() == 0 || data.subjectsCanTeach[0] is string || data.subjectsCanTeach[0] is int)
+        && data.availableDays is list
+        && data.availableDays.size() <= 7
+        && (data.availableDays.size() == 0 || data.availableDays[0] is string)
+        && data.availablePeriods is list
+        && data.availablePeriods.size() <= 6
+        && (data.availablePeriods.size() == 0 || data.availablePeriods[0] is int)
+        && data.unavailableSlots is list
+        && data.unavailableSlots.size() <= 42
+        && (data.unavailableSlots.size() == 0 || data.unavailableSlots[0] is string)
+        && isValidString(data.preferences, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'numericId', 'code', 'name', 'department',
+          'semester', 'subjectType', 'defaultWeeklyHours',
+          'defaultLabDuration', 'defaultRoomType', 'preferences',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'numericId', 'code', 'name', 'department',
+          'semester', 'subjectType', 'defaultWeeklyHours',
+          'defaultLabDuration', 'defaultRoomType', 'preferences',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.numericId is int
+        && data.numericId > 0
+        && isValidString(data.code, 0, 32)
+        && isValidString(data.name, 1, 160)
+        && isValidString(data.department, 1, 120)
+        && data.semester is int
+        && data.semester >= 1
+        && data.semester <= 16
+        && data.subjectType in ['Theory', 'Lab', 'Practical', 'Project']
+        && data.defaultWeeklyHours is int
+        && data.defaultWeeklyHours >= 1
+        && data.defaultWeeklyHours <= 20
+        && data.defaultLabDuration is int
+        && data.defaultLabDuration >= 1
+        && data.defaultLabDuration <= 6
+        && data.defaultRoomType in ['Classroom', 'Laboratory']
+        && isValidString(data.preferences, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSetup(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'collegeName', 'department', 'semesterGroup',
+          'semesters', 'sections', 'workingDays', 'saturdayEnabled',
+          'saturdayPeriods', 'preferRelaxation', 'currentStep', 'status',
+          'sampleOutdated', 'hasManualEdits', 'assignments', 'entries',
+          'manualEdits', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'collegeName', 'department', 'semesterGroup',
+          'semesters', 'sections', 'workingDays', 'saturdayEnabled',
+          'saturdayPeriods', 'preferRelaxation', 'currentStep', 'status',
+          'sampleOutdated', 'hasManualEdits', 'assignments', 'entries',
+          'manualEdits', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.collegeName, 0, 180)
+        && isValidString(data.department, 0, 120)
+        && data.semesterGroup in ['odd', 'even', 'both']
+        && data.semesters is list
+        && data.semesters.size() <= 16
+        && (data.semesters.size() == 0 || data.semesters[0] is int)
+        && data.sections is map
+        && data.sections.keys().size() <= 16
+        && data.workingDays is list
+        && data.workingDays.size() <= 7
+        && (data.workingDays.size() == 0 || data.workingDays[0] is string)
+        && data.saturdayEnabled is bool
+        && data.saturdayPeriods is list
+        && data.saturdayPeriods.size() <= 6
+        && (data.saturdayPeriods.size() == 0 || data.saturdayPeriods[0] is int)
+        && data.preferRelaxation is bool
+        && data.currentStep is int
+        && data.currentStep >= 1
+        && data.currentStep <= 15
+        && data.status in ['draft', 'sample_generated', 'outdated', 'finalized']
+        && data.sampleOutdated is bool
+        && data.hasManualEdits is bool
+        && data.assignments is list
+        && data.assignments.size() <= 500
+        && (data.assignments.size() == 0 || data.assignments[0] is map)
+        && data.entries is list
+        && data.entries.size() <= 1500
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.manualEdits is list
+        && data.manualEdits.size() <= 500
+        && (data.manualEdits.size() == 0 || data.manualEdits[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinalized(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'setupId', 'collegeName', 'department',
+          'setupSnapshot', 'entries', 'validation', 'workload', 'confirmedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'setupId', 'collegeName', 'department',
+          'setupSnapshot', 'entries', 'validation', 'workload', 'confirmedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.setupId)
+        && isValidString(data.collegeName, 0, 180)
+        && isValidString(data.department, 0, 120)
+        && data.setupSnapshot is map
+        && data.entries is list
+        && data.entries.size() <= 1500
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.validation is map
+        && data.workload is list
+        && data.workload.size() <= 300
+        && (data.workload.size() == 0 || data.workload[0] is map)
+        && data.confirmedAt is timestamp;
+    }
+
+    // -------- User Workspace Match Blocks --------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+      allow delete: if false;
+
+      match /departments/{deptId} {
+        allow get: if isValidId(userId) && isValidId(deptId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(deptId)
+          && isOwner(userId)
+          && isValidDepartment(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(deptId)
+          && isOwner(userId)
+          && isValidDepartment(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().numericId == existing().numericId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(deptId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /rooms/{roomId} {
+        allow get: if isValidId(userId) && isValidId(roomId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(roomId)
+          && isOwner(userId)
+          && isValidRoom(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(roomId)
+          && isOwner(userId)
+          && isValidRoom(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().numericId == existing().numericId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'roomType', 'department', 'capacity', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(roomId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /faculty/{facDocId} {
+        allow get: if isValidId(userId) && isValidId(facDocId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(facDocId)
+          && isOwner(userId)
+          && isValidFaculty(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(facDocId)
+          && isOwner(userId)
+          && isValidFaculty(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().facultyId == existing().facultyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'department', 'subjectsCanTeach', 'availableDays',
+            'availablePeriods', 'unavailableSlots', 'preferences', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(facDocId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /subjects/{subjDocId} {
+        allow get: if isValidId(userId) && isValidId(subjDocId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(subjDocId)
+          && isOwner(userId)
+          && isValidSubject(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(subjDocId)
+          && isOwner(userId)
+          && isValidSubject(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().numericId == existing().numericId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'department', 'semester', 'subjectType',
+            'defaultWeeklyHours', 'defaultLabDuration', 'defaultRoomType',
+            'preferences', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(subjDocId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /setups/{setupId} {
+        allow get: if isValidId(userId) && isValidId(setupId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(setupId)
+          && isOwner(userId)
+          && isValidSetup(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(setupId)
+          && isOwner(userId)
+          && isValidSetup(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'collegeName', 'department', 'semesterGroup', 'semesters', 'sections',
+            'workingDays', 'saturdayEnabled', 'saturdayPeriods', 'preferRelaxation',
+            'currentStep', 'status', 'sampleOutdated', 'hasManualEdits',
+            'assignments', 'entries', 'manualEdits', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(setupId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /finalized/{finalId} {
+        allow get: if isValidId(userId) && isValidId(finalId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(finalId)
+          && isOwner(userId)
+          && isValidFinalized(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId)/setups/$(incoming().setupId))
+          && incoming().confirmedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(finalId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

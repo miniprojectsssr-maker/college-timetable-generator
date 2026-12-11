@@ -1,11 +1,13 @@
 import React from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { LogOut, Moon, Sun } from 'lucide-react';
 import type { ViewRoute } from '../types';
 
 interface HeaderProps {
   currentView: ViewRoute;
   theme: 'light' | 'dark';
+  userEmail?: string | null;
   onToggleTheme: () => void;
+  onSignOut?: () => void;
   onNavigate: (view: ViewRoute) => void;
   onStartNew: () => void;
 }
@@ -13,7 +15,9 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   currentView,
   theme,
+  userEmail,
   onToggleTheme,
+  onSignOut,
   onNavigate,
   onStartNew,
 }) => {
@@ -28,7 +32,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="no-print sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 transition-colors">
-      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-6">
         <button
           type="button"
           onClick={() => onNavigate('dashboard')}
@@ -37,7 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
           College Automatic Timetable Generator
         </button>
 
-        <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+        <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
           {navItems.map((item) => {
             const active = currentView === item.id;
             return (
@@ -57,7 +61,7 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onToggleTheme}
@@ -66,8 +70,21 @@ export const Header: React.FC<HeaderProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-700" />}
-            <span>{theme === 'dark' ? 'Light Mode' : 'Night Mode'}</span>
+            <span className="hidden sm:inline">{theme === 'dark' ? 'Light Mode' : 'Night Mode'}</span>
           </button>
+
+          {userEmail && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title={`Signed in as ${userEmail} · Sign out`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline max-w-[140px] truncate">{userEmail}</span>
+              <span className="xl:hidden">Sign Out</span>
+            </button>
+          )}
 
           <button
             type="button"

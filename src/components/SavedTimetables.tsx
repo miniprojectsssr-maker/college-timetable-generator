@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, FileText, Printer } from 'lucide-react';
-import { apiUrl } from '../api';
+import { api } from '../api';
 import type { FinalizedTimetable, TimetableSetup } from '../types';
 import { FacultyTimetableGrid, SectionTimetableGrid } from './TimetableGrid';
 
@@ -117,20 +117,22 @@ export const SavedTimetables: React.FC<SavedTimetablesProps> = ({
                       </button>
                     </div>
 
-                    <a
-                      href={apiUrl(`/api/finalized/${encodeURIComponent(activeFinal.id)}/export/pdf`)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0"
+                    <button
+                      type="button"
+                      onClick={() => void api.exportFinalizedPdf(activeFinal)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <FileText className="w-4 h-4" />
                       Download PDF
-                    </a>
-                    <a
-                      href={apiUrl(`/api/finalized/${encodeURIComponent(activeFinal.id)}/export/excel`)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0"
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.exportFinalizedExcel(activeFinal)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
                       Download Excel
-                    </a>
+                    </button>
                     <button
                       type="button"
                       onClick={() => window.print()}

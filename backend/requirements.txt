@@ -1,4 +1,5 @@
-# Python 3.10+ standard library is used for zero-dependency execution (sqlite3, http.server, json, unittest, zipfile, zlib).
+# Python 3.10+ standard library is used for zero-dependency stateless compute execution (http.server, json, unittest, zipfile, zlib).
+# All persistent data is stored in Firebase Firestore.
 # Compatible reference libraries for extended deployments:
 # fastapi>=0.110.0
 # uvicorn>=0.27.0

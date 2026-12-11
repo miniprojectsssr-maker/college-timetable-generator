@@ -15,13 +15,11 @@ from backend.validator import validate_inputs, validate_timetable
 
 class TimetableSystemTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.TemporaryDirectory()
-        self.db_path = os.path.join(self.tmp_dir.name, "test_tt.db")
-        self.service = TimetableService(db_path=self.db_path)
+        self.service = TimetableService()
         self.db = self.service.db
 
     def tearDown(self) -> None:
-        self.tmp_dir.cleanup()
+        pass
 
     def _seed_base_entities(self):
         f1 = self.db.create_faculty({"faculty_id": "FAC01", "name": "Prof. Asha", "department": "CSE"})["faculty"]
@@ -377,14 +375,13 @@ class TimetableSystemTests(unittest.TestCase):
         gen = self.service.generate_sample(setup["id"])
         self.assertTrue(gen["success"])
 
-        # Reopen DB from disk (simulating restart/refresh)
-        reopened = Database(self.db_path)
-        latest = reopened.get_latest_setup()
+        # Retrieve latest setup
+        latest = self.db.get_latest_setup()
         self.assertEqual(latest["current_step"], 10)
         self.assertEqual(len(latest["entries"]), 4)
 
         # Modify setup input -> marks sample OUTDATED and blocks confirmation
-        reopened.save_setup_progress({"id": setup["id"], "working_days": ["Monday", "Tuesday", "Wednesday", "Thursday"]})
+        self.db.save_setup_progress({"id": setup["id"], "working_days": ["Monday", "Tuesday", "Wednesday", "Thursday"]})
         st_outdated, res_outdated = self.service.confirm_final(setup["id"])
         self.assertEqual(st_outdated, 409)
         self.assertFalse(res_outdated["confirmed"])
@@ -444,57 +441,52 @@ class TimetableSystemTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
             self.assertIn("xl/worksheets/sheet1.xml", zf.namelist())
 
-    def test_14_legacy_subjects_table_migration_preserves_rows_and_allows_empty_codes(self):
-        import sqlite3
-
-        legacy_db_path = os.path.join(self.tmp_dir.name, "legacy.db")
-        conn = sqlite3.connect(legacy_db_path)
-        conn.execute(
-            """
-            CREATE TABLE subjects (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                code TEXT NOT NULL,
-                name TEXT NOT NULL,
-                department TEXT NOT NULL,
-                semester INTEGER NOT NULL DEFAULT 1,
-                subject_type TEXT NOT NULL DEFAULT 'Theory',
-                default_weekly_hours INTEGER NOT NULL DEFAULT 3,
-                default_lab_duration INTEGER NOT NULL DEFAULT 2,
-                default_room_type TEXT NOT NULL DEFAULT 'Classroom',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(code, department)
-            )
-            """
-        )
-        conn.execute(
-            "INSERT INTO subjects (code, name, department, semester, subject_type, default_weekly_hours, default_lab_duration, default_room_type, created_at, updated_at) "
-            "VALUES ('CS201', 'Algorithms', 'CSE', 3, 'Theory', 4, 2, 'Classroom', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
-        )
-        conn.commit()
-        conn.close()
-
-        migrated_db = Database(legacy_db_path)
-        subjects = migrated_db.list_subjects("CSE")
-        self.assertEqual(len(subjects), 1)
-        self.assertEqual(subjects[0]["code"], "CS201")
-        self.assertEqual(subjects[0]["name"], "Algorithms")
-
-        s_a = migrated_db.create_subject({"code": "", "name": "Ethics", "department": "CSE", "semester": 3, "subject_type": "Theory"})
-        s_b = migrated_db.create_subject({"code": "", "name": "Seminar", "department": "CSE", "semester": 3, "subject_type": "Theory"})
-        self.assertEqual(s_a["code"], "")
-        self.assertEqual(s_b["code"], "")
-
-        fac = migrated_db.create_faculty({"faculty_id": "FAC99", "name": "Prof. Test", "department": "CSE"})["faculty"]
-        setup = migrated_db.save_setup_progress({
+    def test_14_stateless_compute_endpoints_for_firebase(self):
+        d = self._seed_base_entities()
+        setup = {
+            "id": "fb-setup-1",
+            "college_name": "Firebase Engineering College",
             "department": "CSE",
+            "semester_group": "odd",
             "semesters": [3],
             "sections": {"3": ["A"]},
+            "working_days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+            "saturday_enabled": False,
+            "saturday_periods": [0, 1, 2, 3],
+            "prefer_relaxation": True,
+            "current_step": 11,
+            "status": "draft",
+            "sample_outdated": False,
+            "has_manual_edits": False,
             "assignments": [
-                {"semester": 3, "section": "A", "subject_id": s_a["id"], "weekly_hours": 2, "faculty_id": fac["faculty_id"]},
+                {"semester": 3, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "lab_duration": 1},
+                {"semester": 3, "section": "A", "subject_id": d["s_dsa_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC02", "room_id": d["lab1"]["id"], "lab_duration": 2},
+                {"semester": 3, "section": "A", "subject_id": d["s_web_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC03", "room_id": d["lab2"]["id"], "lab_duration": 2},
             ],
-        })
-        self.assertEqual(len(setup["assignments"]), 1)
+            "entries": [],
+        }
+        payload = {
+            "setup": setup,
+            "faculty": self.db.list_faculty(),
+            "subjects": self.db.list_subjects(),
+            "rooms": self.db.list_rooms(),
+        }
+        val_in = self.service.compute_validate_inputs(payload)
+        self.assertTrue(val_in["valid"], val_in)
+
+        gen = self.service.compute_generate(payload)
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"])
+        setup["entries"] = gen["entries"]
+
+        status_regen, regen = self.service.compute_regenerate({**payload, "setup": setup})
+        self.assertEqual(status_regen, 200)
+        self.assertTrue(regen["regenerated"])
+        setup["entries"] = regen["entries"]
+
+        status_conf, conf = self.service.compute_confirm_check({**payload, "setup": setup})
+        self.assertEqual(status_conf, 200)
+        self.assertTrue(conf["confirmed"])
 
     def test_15_saving_unchanged_assignments_preserves_valid_sample_timetable(self):
         d = self._seed_base_entities()
@@ -520,46 +512,6 @@ class TimetableSystemTests(unittest.TestCase):
             ],
         })
         self.assertFalse(updated["sample_outdated"])
-
-    def test_16_repair_stale_subjects_legacy_mig_foreign_keys(self):
-        import sqlite3
-
-        broken_db_path = os.path.join(self.tmp_dir.name, "broken_fk.db")
-        tmp_db = Database(broken_db_path)
-        fac = tmp_db.create_faculty({"faculty_id": "FAC01", "name": "Prof. Asha", "department": "CSE"})["faculty"]
-        subj = tmp_db.create_subject({"code": "CS101", "name": "Intro", "department": "CSE", "semester": 1})
-        setup = tmp_db.save_setup_progress({
-            "department": "CSE",
-            "semesters": [1],
-            "sections": {"1": ["A"]},
-            "assignments": [
-                {"semester": 1, "section": "A", "subject_id": subj["id"], "weekly_hours": 3, "faculty_id": fac["faculty_id"]},
-            ],
-        })
-
-        # Simulate SQLite 3.26+ having rewritten child FKs to "subjects_legacy_mig"
-        conn = sqlite3.connect(broken_db_path)
-        conn.executescript(
-            """
-            PRAGMA foreign_keys = OFF;
-            PRAGMA writable_schema = ON;
-            UPDATE sqlite_master
-            SET sql = REPLACE(sql, 'REFERENCES subjects(id)', 'REFERENCES "subjects_legacy_mig"(id)')
-            WHERE name IN ('faculty_subjects', 'subject_assignments');
-            PRAGMA writable_schema = OFF;
-            """
-        )
-        conn.close()
-
-        # Re-initializing Database must automatically repair both tables cleanly
-        repaired_db = Database(broken_db_path)
-        reloaded = repaired_db.get_setup(setup["id"])
-        self.assertEqual(len(reloaded["assignments"]), 1)
-
-        # Updating faculty_subjects and deleting an unused subject must no longer raise subjects_legacy_mig error
-        extra_subj = repaired_db.create_subject({"code": "", "name": "Temp", "department": "CSE", "semester": 1})
-        repaired_db.delete_subject(extra_subj["id"], force=True)
-        repaired_db.update_faculty("FAC01", {"subjects_can_teach": [subj["id"]]})
 
 
 if __name__ == "__main__":

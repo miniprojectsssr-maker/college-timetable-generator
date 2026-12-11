@@ -58,7 +58,7 @@ export const SubjectManager: React.FC<SubjectManagerProps> = ({
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">Subject Management</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Maintain reusable subject master records in SQLite; subject codes are optional and section-level faculty and hours are stored independently.
+            Maintain reusable subject master records in Firebase Firestore; subject codes are optional and section-level faculty and hours are stored independently.
           </p>
         </div>
         <button

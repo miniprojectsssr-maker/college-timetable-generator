@@ -4,7 +4,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { api } from './api';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Calendar, Cloud, LogIn, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { api, clearApiCache } from './api';
 import { Dashboard } from './components/Dashboard';
 import { DepartmentManager } from './components/DepartmentManager';
 import { FacultyManager } from './components/FacultyManager';
@@ -12,6 +14,7 @@ import { Header } from './components/Header';
 import { SavedTimetables } from './components/SavedTimetables';
 import { SetupWizard } from './components/SetupWizard';
 import { SubjectManager } from './components/SubjectManager';
+import { auth, ensureUserProfileDoc, googleProvider } from './firebase';
 import type {
   Department,
   Faculty,
@@ -31,6 +34,9 @@ export default function App() {
       return 'light';
     }
   });
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -83,6 +89,8 @@ export default function App() {
       }
       if (setups.length > 0) {
         setActiveSetup(setups[0]);
+      } else {
+        setActiveSetup(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load application data.');
@@ -92,18 +100,62 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadAll().then(() => {
-      const savedView = localStorage.getItem('tt_active_view') as ViewRoute | null;
-      const savedSetupId = localStorage.getItem('tt_active_setup_id');
-      if (savedView && ['dashboard', 'wizard', 'departments', 'faculty', 'subjects', 'saved'].includes(savedView)) {
-        if (savedView === 'wizard' && !savedSetupId) {
-          setView('dashboard');
-        } else {
-          setView(savedView);
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      setError('');
+
+      if (!nextUser) {
+        clearApiCache();
+        setDepartments([]);
+        setRooms([]);
+        setFacultyList([]);
+        setSubjectsList([]);
+        setSetupsList([]);
+        setFinalizedList([]);
+        setActiveSetup(null);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      try {
+        await ensureUserProfileDoc(nextUser);
+        await loadAll();
+        const savedView = localStorage.getItem('tt_active_view') as ViewRoute | null;
+        const savedSetupId = localStorage.getItem('tt_active_setup_id');
+        if (savedView && ['dashboard', 'wizard', 'departments', 'faculty', 'subjects', 'saved'].includes(savedView)) {
+          if (savedView === 'wizard' && !savedSetupId) {
+            setView('dashboard');
+          } else {
+            setView(savedView);
+          }
         }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to initialize Firebase workspace.');
+        setLoading(false);
       }
     });
+
+    return () => unsubscribe();
   }, []);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setError('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google Sign-In failed. Please allow popups and try again.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    clearApiCache();
+    await signOut(auth);
+  };
 
   const navigate = (next: ViewRoute) => {
     setView(next);
@@ -164,10 +216,78 @@ export default function App() {
     await handleStartNew();
   };
 
-  if (loading) {
+  if (!authReady || (user && loading)) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-sm font-medium text-slate-600 dark:text-slate-300">
         Loading College Automatic Timetable Generator...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors">
+        <div className="max-w-[1440px] w-full mx-auto px-6 h-16 flex items-center justify-between">
+          <span className="font-display text-lg font-bold tracking-tight">
+            College Automatic Timetable Generator
+          </span>
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-700" />}
+            <span>{theme === 'dark' ? 'Light Mode' : 'Night Mode'}</span>
+          </button>
+        </div>
+
+        <div className="flex-1 flex items-center justify-center px-6 py-12">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-sm space-y-6">
+            <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center">
+              <Calendar className="w-6 h-6 text-blue-700 dark:text-blue-400" />
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Sign in to Your Timetable Workspace
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Your departments, faculty, subjects, draft setups, and finalized timetables are stored securely in Firebase Firestore for online access anywhere.
+              </p>
+            </div>
+
+            <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span>Automatic cloud saving in Firebase Firestore across devices</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Private per-account security rules &amp; PDF/Excel timetable export</span>
+              </div>
+            </div>
+
+            {error && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-300 font-medium">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={handleSignIn}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              {signingIn ? 'Connecting to Google...' : 'Continue with Google'}
+            </button>
+          </div>
+        </div>
+
+        <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-500">
+          College Automatic Timetable Generator
+        </div>
       </div>
     );
   }
@@ -177,7 +297,9 @@ export default function App() {
       <Header
         currentView={view}
         theme={theme}
+        userEmail={user.email}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onSignOut={handleSignOut}
         onNavigate={navigate}
         onStartNew={handleStartNew}
       />

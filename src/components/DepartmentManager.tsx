@@ -118,7 +118,7 @@ export const DepartmentManager: React.FC<DepartmentManagerProps> = ({
           Departments, Classrooms &amp; Laboratories
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Manage academic departments, lecture halls, and laboratories stored permanently in SQLite.
+          Manage academic departments, lecture halls, and laboratories stored permanently in Firebase Firestore.
         </p>
       </div>
 
