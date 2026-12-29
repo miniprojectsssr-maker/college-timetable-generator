@@ -157,8 +157,8 @@ service cloud.firestore {
           'manualEdits', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'collegeName', 'department', 'semesterGroup',
-          'semesters', 'sections', 'workingDays', 'saturdayEnabled',
+          'ownerId', 'collegeName', 'department', 'departments', 'semesterGroup',
+          'semesters', 'sections', 'sectionsByDept', 'workingDays', 'saturdayEnabled',
           'saturdayPeriods', 'preferRelaxation', 'currentStep', 'status',
           'sampleOutdated', 'hasManualEdits', 'assignments', 'entries',
           'manualEdits', 'createdAt', 'updatedAt'
@@ -167,12 +167,21 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isValidString(data.collegeName, 0, 180)
         && isValidString(data.department, 0, 120)
+        && (!('departments' in data) || (
+          data.departments is list
+          && data.departments.size() <= 30
+          && (data.departments.size() == 0 || data.departments[0] is string)
+        ))
         && data.semesterGroup in ['odd', 'even', 'both']
         && data.semesters is list
         && data.semesters.size() <= 16
         && (data.semesters.size() == 0 || data.semesters[0] is int)
         && data.sections is map
         && data.sections.keys().size() <= 16
+        && (!('sectionsByDept' in data) || (
+          data.sectionsByDept is map
+          && data.sectionsByDept.keys().size() <= 30
+        ))
         && data.workingDays is list
         && data.workingDays.size() <= 7
         && (data.workingDays.size() == 0 || data.workingDays[0] is string)
@@ -341,7 +350,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'collegeName', 'department', 'semesterGroup', 'semesters', 'sections',
+            'collegeName', 'department', 'departments', 'semesterGroup', 'semesters', 'sections', 'sectionsByDept',
             'workingDays', 'saturdayEnabled', 'saturdayPeriods', 'preferRelaxation',
             'currentStep', 'status', 'sampleOutdated', 'hasManualEdits',
             'assignments', 'entries', 'manualEdits', 'updatedAt'

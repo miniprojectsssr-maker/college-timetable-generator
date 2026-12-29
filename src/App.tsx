@@ -169,6 +169,7 @@ export default function App() {
       if (
         activeSetup &&
         !activeSetup.department &&
+        !(activeSetup.departments && activeSetup.departments.length > 0) &&
         !activeSetup.college_name &&
         activeSetup.assignments.length === 0 &&
         activeSetup.entries.length === 0 &&
@@ -183,9 +184,11 @@ export default function App() {
       const fresh = await api.saveProgress({
         college_name: '',
         department: '',
+        departments: [],
         semester_group: 'odd',
         semesters: [],
         sections: {},
+        sections_by_dept: {},
         working_days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
         saturday_enabled: false,
         saturday_periods: [0, 1, 2, 3],
@@ -364,7 +367,7 @@ export default function App() {
         {view === 'faculty' && (
           <FacultyManager
             facultyList={facultyList}
-            defaultDepartment={activeSetup?.department || ''}
+            defaultDepartment={activeSetup?.departments?.[0] || activeSetup?.department || ''}
             onRefresh={() => loadAll(activeSetup?.id)}
           />
         )}
@@ -372,7 +375,7 @@ export default function App() {
         {view === 'subjects' && (
           <SubjectManager
             subjectsList={subjectsList}
-            defaultDepartment={activeSetup?.department || ''}
+            defaultDepartment={activeSetup?.departments?.[0] || activeSetup?.department || ''}
             onRefresh={() => loadAll(activeSetup?.id)}
           />
         )}

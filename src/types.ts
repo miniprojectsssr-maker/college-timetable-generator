@@ -53,6 +53,7 @@ export interface Subject {
 export interface SubjectAssignment {
   id?: number;
   setup_id?: string;
+  department?: string;
   semester: number;
   section: string;
   subject_id: number;
@@ -66,10 +67,13 @@ export interface SubjectAssignment {
   room_name: string;
   lab_duration: number;
   preferences: string;
+  merge_group_id?: string;
+  merge_group_label?: string;
 }
 
 export interface TimetableEntry {
   id?: number;
+  department?: string;
   semester: number;
   section: string;
   day: string;
@@ -87,15 +91,21 @@ export interface TimetableEntry {
   lab_session_id: string;
   duration: number;
   is_manual_edit: boolean;
+  merge_group_id?: string;
+  merge_group_label?: string;
+  is_merged?: boolean;
+  merged_with?: string[];
 }
 
 export interface TimetableSetup {
   id: string;
   college_name: string;
   department: string;
+  departments?: string[];
   semester_group: 'odd' | 'even' | 'both';
   semesters: number[];
   sections: Record<string, string[]>;
+  sections_by_dept?: Record<string, Record<string, string[]>>;
   working_days: string[];
   saturday_enabled: boolean;
   saturday_periods: number[];

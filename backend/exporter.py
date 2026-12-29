@@ -1,13 +1,80 @@
 """Pure-Python PDF (PDF 1.4) and Excel (.xlsx OOXML) timetable exporters."""
 
 import io
+import re
 import zipfile
 import zlib
 from collections import defaultdict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
 from backend.constants import ALL_WEEK_DAYS, TIMETABLE_COLUMNS
+from backend.validator import get_item_department, get_setup_departments
+
+
+def _safe_sheet_name(raw: str, used: Set[str]) -> str:
+    cleaned = re.sub(r"[\[\]:*?/\\]", "-", raw).strip() or "Sheet"
+    base = cleaned[:31]
+    if base not in used:
+        used.add(base)
+        return base
+    i = 2
+    while True:
+        suffix = f" ({i})"
+        candidate = f"{cleaned[:31 - len(suffix)]}{suffix}"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        i += 1
+
+
+def _collect_section_pages(
+    setup_snapshot: Dict[str, Any],
+    entries: List[Dict[str, Any]],
+) -> List[Tuple[str, int, str, List[Dict[str, Any]]]]:
+    departments = get_setup_departments(setup_snapshot)
+    semesters = [int(s) for s in (setup_snapshot.get("semesters") or [])]
+    sections_by_dept = setup_snapshot.get("sections_by_dept") or {}
+    sections_map = setup_snapshot.get("sections") or {}
+
+    grouped: Dict[Tuple[str, int, str], List[Dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        d_name = get_item_department(e, setup_snapshot)
+        grouped[(d_name, int(e["semester"]), str(e["section"]).strip())].append(e)
+
+    pages: List[Tuple[str, int, str, List[Dict[str, Any]]]] = []
+    seen_keys: Set[Tuple[str, int, str]] = set()
+
+    active_sem_set = set(semesters)
+    active_dept_set = set(departments)
+
+    if isinstance(sections_by_dept, dict) and sections_by_dept and departments:
+        for d_name in departments:
+            dept_map = sections_by_dept.get(d_name) or {}
+            dept_sems = sorted(active_sem_set)
+            for sem in dept_sems:
+                for sec in dept_map.get(str(sem), dept_map.get(sem, [])):
+                    sec_str = str(sec).strip()
+                    key = (d_name, sem, sec_str)
+                    if sec_str and key not in seen_keys:
+                        seen_keys.add(key)
+                        pages.append((d_name, sem, sec_str, grouped.get(key, [])))
+    else:
+        default_dept = departments[0] if departments else (setup_snapshot.get("department") or "")
+        for sem in sorted(semesters):
+            for sec in sections_map.get(str(sem), sections_map.get(sem, [])):
+                sec_str = str(sec).strip()
+                key = (default_dept, sem, sec_str)
+                if sec_str and key not in seen_keys:
+                    seen_keys.add(key)
+                    pages.append((default_dept, sem, sec_str, grouped.get(key, [])))
+
+    for key in sorted(grouped.keys()):
+        if key not in seen_keys:
+            if (active_sem_set and key[1] not in active_sem_set) or (active_dept_set and key[0] not in active_dept_set):
+                continue
+            pages.append((key[0], key[1], key[2], grouped[key]))
+    return pages
 
 
 def _pdf_escape(text: str) -> str:
@@ -46,37 +113,25 @@ def generate_pdf_bytes(
     # A4 Landscape: 842 x 595 pt
     page_w, page_h = 842.0, 595.0
     college_name = setup_snapshot.get("college_name") or "College Timetable"
-    department = setup_snapshot.get("department") or "Department"
-    semesters = [int(s) for s in (setup_snapshot.get("semesters") or [])]
-    sections_map = setup_snapshot.get("sections") or {}
+    departments = get_setup_departments(setup_snapshot)
+    dept_header = ", ".join(departments) if departments else (setup_snapshot.get("department") or "Department")
     saturday_enabled = bool(setup_snapshot.get("saturday_enabled", False))
     saturday_periods = set(int(p) for p in (setup_snapshot.get("saturday_periods") or [0, 1, 2, 3]))
 
-    # Group entries by (semester, section)
-    grouped: Dict[Tuple[int, str], List[Dict[str, Any]]] = defaultdict(list)
-    for e in entries:
-        grouped[(int(e["semester"]), str(e["section"]))].append(e)
-
-    section_pages: List[Tuple[int, str, List[Dict[str, Any]]]] = []
-    for sem in sorted(semesters):
-        for sec in sections_map.get(str(sem), sections_map.get(sem, [])):
-            section_pages.append((sem, str(sec), grouped.get((sem, str(sec)), [])))
-    if not section_pages:
-        for (sem, sec), items in sorted(grouped.items()):
-            section_pages.append((sem, sec, items))
+    section_pages = _collect_section_pages(setup_snapshot, entries)
 
     content_streams: List[bytes] = []
 
-    # Column widths: Day (68) + 6 teaching periods (96 each) + Break (48) + Lunch (48) = 740 pt
     margin_x = 36.0
     col_widths = [68.0, 102.0, 102.0, 46.0, 102.0, 102.0, 46.0, 102.0, 102.0]  # sum = 772
 
-    for sem, sec, sec_entries in section_pages:
+    for page_dept, sem, sec, sec_entries in section_pages:
         cmds: List[str] = []
 
         # Header
         cmds.append("0.06 0.09 0.16 rg")
-        cmds.append("BT /F2 15 Tf 36 558 Td (%s) Tj ET" % _pdf_escape(f"{college_name} - {department}"))
+        display_dept = page_dept or dept_header
+        cmds.append("BT /F2 15 Tf 36 558 Td (%s) Tj ET" % _pdf_escape(f"{college_name} - {display_dept}"))
         cmds.append("0.28 0.33 0.41 rg")
         cmds.append("BT /F1 11 Tf 36 540 Td (%s) Tj ET" % _pdf_escape(f"Semester {sem}  |  Section {sec}  |  Weekly Timetable (9:00 AM - 4:00 PM)"))
 
@@ -155,14 +210,15 @@ def generate_pdf_bytes(
 
                 cell_entries = grid[day].get(p_idx, [])
                 if not cell_entries:
-                    cmds.append("0.65 0.70 0.78 rg")
-                    cmds.append(f"BT /F1 7.5 Tf {cx + 8:.2f} {y_top - 33:.2f} Td (Free) Tj ET")
+                    cmds.append("0.55 0.60 0.68 rg")
+                    cmds.append(f"BT /F2 9 Tf {cx + (w / 2) - 2:.2f} {y_top - 33:.2f} Td (-) Tj ET")
+                    cmds.append("0.82 0.85 0.90 RG 0.6 w")
+                    cmds.append(f"{cx + w:.2f} {y_bot:.2f} m {cx + w:.2f} {y_top:.2f} l S")
                     cx += w
                     col_cursor += 1
                     continue
 
                 ent = cell_entries[0]
-                # Check if next column is the second half of the same 2-period lab session
                 merged = False
                 if ent.get("is_lab") and col_cursor + 1 < len(TIMETABLE_COLUMNS):
                     nxt_col = TIMETABLE_COLUMNS[col_cursor + 1]
@@ -172,24 +228,33 @@ def generate_pdf_bytes(
                             merged = True
                             w = w + col_widths[col_cursor + 2]
 
+                is_merged_cls = bool(ent.get("is_merged"))
                 if ent.get("is_lab"):
                     cmds.append("0.93 0.95 1.00 rg")
                     cmds.append(f"{cx + 1:.2f} {y_bot + 1:.2f} {w - 2:.2f} {row_h - 2:.2f} re f")
+                elif is_merged_cls:
+                    cmds.append("0.95 0.93 1.00 rg")
+                    cmds.append(f"{cx + 1:.2f} {y_bot + 1:.2f} {w - 2:.2f} {row_h - 2:.2f} re f")
 
-                # Cell text
                 code_str = (ent.get("subject_code") or "").strip()
                 name_str = (ent.get("subject_name") or "").strip()
-                lab_tag = " (LAB)" if ent.get("is_lab") else ""
+                tag = (" (LAB)" if ent.get("is_lab") else "") + (" [M]" if is_merged_cls else "")
                 if code_str:
-                    line1 = f"{code_str}{lab_tag}"
+                    line1 = f"{code_str}{tag}"
                     line2 = name_str[: (32 if merged else 17)]
                 else:
-                    line1 = f"{name_str[: (26 if merged else 14)]}{lab_tag}"
+                    line1 = f"{name_str[: (26 if merged else 14)]}{tag}"
                     line2 = ""
                 line3 = (ent.get("faculty_name") or "")[: (32 if merged else 17)]
-                line4 = (ent.get("room_name") or "")[: (28 if merged else 15)]
+                room_part = (ent.get("room_name") or "")
+                partners = ent.get("merged_with") or []
+                if is_merged_cls and partners:
+                    partner_short = "+".join(p.replace("Sem ", "") for p in partners)
+                    line4 = (f"{room_part} | w/{partner_short}" if room_part else f"Merged w/{partner_short}")[: (34 if merged else 19)]
+                else:
+                    line4 = room_part[: (28 if merged else 15)]
 
-                cmds.append("0.11 0.25 0.69 rg" if ent.get("is_lab") else "0.06 0.09 0.16 rg")
+                cmds.append("0.11 0.25 0.69 rg" if ent.get("is_lab") else ("0.36 0.13 0.71 rg" if is_merged_cls else "0.06 0.09 0.16 rg"))
                 cmds.append(f"BT /F2 8 Tf {cx + 5:.2f} {y_top - 15:.2f} Td ({_pdf_escape(line1)}) Tj ET")
                 if line2:
                     cmds.append("0.15 0.20 0.28 rg")
@@ -197,9 +262,9 @@ def generate_pdf_bytes(
                 cmds.append("0.33 0.39 0.49 rg")
                 cmds.append(f"BT /F1 7 Tf {cx + 5:.2f} {y_top - (39 if line2 else 29):.2f} Td ({_pdf_escape(line3)}) Tj ET")
                 if line4:
-                    cmds.append(f"BT /F1 7 Tf {cx + 5:.2f} {y_top - 50:.2f} Td ({_pdf_escape(line4)}) Tj ET")
+                    cmds.append("0.36 0.13 0.71 rg" if is_merged_cls else "0.33 0.39 0.49 rg")
+                    cmds.append(f"BT /F1 6.5 Tf {cx + 5:.2f} {y_top - 50:.2f} Td ({_pdf_escape(line4)}) Tj ET")
 
-                # Draw vertical divider on right edge of cell
                 cmds.append("0.82 0.85 0.90 RG 0.6 w")
                 cmds.append(f"{cx + w:.2f} {y_bot:.2f} m {cx + w:.2f} {y_top:.2f} l S")
 
@@ -228,7 +293,7 @@ def generate_pdf_bytes(
     if workload_report:
         w_cmds: List[str] = []
         w_cmds.append("0.06 0.09 0.16 rg")
-        w_cmds.append("BT /F2 14 Tf 36 555 Td (%s) Tj ET" % _pdf_escape(f"{college_name} - {department} | Faculty Workload Report"))
+        w_cmds.append("BT /F2 14 Tf 36 555 Td (%s) Tj ET" % _pdf_escape(f"{college_name} - {dept_header} | Faculty Workload Report"))
         y = 520.0
         w_cmds.append("0.06 0.09 0.16 rg 36 502 770 24 re f")
         w_cmds.append("1 1 1 rg")
@@ -347,90 +412,90 @@ def generate_excel_bytes(
 ) -> bytes:
     """Generate a valid .xlsx workbook with Section sheets, Faculty-wise sheet, Overall sheet, and Workload report."""
     college_name = setup_snapshot.get("college_name") or "College Timetable"
-    department = setup_snapshot.get("department") or "Department"
-    semesters = [int(s) for s in (setup_snapshot.get("semesters") or [])]
-    sections_map = setup_snapshot.get("sections") or {}
+    departments = get_setup_departments(setup_snapshot)
+    dept_header = ", ".join(departments) if departments else (setup_snapshot.get("department") or "Department")
     saturday_enabled = bool(setup_snapshot.get("saturday_enabled", False))
     saturday_periods = set(int(p) for p in (setup_snapshot.get("saturday_periods") or [0, 1, 2, 3]))
     banner = "SAMPLE - NOT FINAL" if is_sample else "FINAL CONFIRMED TIMETABLE"
 
-    grouped: Dict[Tuple[int, str], List[Dict[str, Any]]] = defaultdict(list)
-    for e in entries:
-        grouped[(int(e["semester"]), str(e["section"]))].append(e)
+    section_pages = _collect_section_pages(setup_snapshot, entries)
+    used_sheet_names: Set[str] = set()
+    sheets: List[Tuple[str, str]] = []
 
-    sheets: List[Tuple[str, str]] = []  # (sheet_name, xml_content)
+    # 1. Separate sheets per (Department, Semester, Section)
+    for page_dept, sem, sec_str, sec_entries in section_pages:
+        display_dept = page_dept or dept_header
+        grid = _build_section_matrix(sec_entries, saturday_enabled, list(saturday_periods))
+        rows: List[List[str]] = [
+            [f"{college_name} - {display_dept} | Semester {sem} Section {sec_str} | {banner}"],
+            ["DAY"] + [f"{c['title']} ({c['label']})" for c in TIMETABLE_COLUMNS],
+        ]
+        merges = ["A1:I1"]
+        style_grid: Dict[Tuple[int, int], int] = {(1, 1): 1}
+        for c_i in range(1, 10):
+            style_grid[(2, c_i)] = 1
 
-    # 1. Separate sheets per Semester & Section (Days vertical, Time horizontal)
-    for sem in sorted(semesters):
-        for sec in sections_map.get(str(sem), sections_map.get(sem, [])):
-            sec_str = str(sec)
-            sec_entries = grouped.get((sem, sec_str), [])
-            grid = _build_section_matrix(sec_entries, saturday_enabled, list(saturday_periods))
-            rows: List[List[str]] = [
-                [f"{college_name} - {department} | Semester {sem} Section {sec_str} | {banner}"],
-                ["DAY"] + [f"{c['title']} ({c['label']})" for c in TIMETABLE_COLUMNS],
-            ]
-            merges = ["A1:I1"]
-            style_grid: Dict[Tuple[int, int], int] = {(1, 1): 1}
-            for c_i in range(1, 10):
-                style_grid[(2, c_i)] = 1
+        for d_idx, day in enumerate(ALL_WEEK_DAYS):
+            r_num = 3 + d_idx
+            row = [day]
+            style_grid[(r_num, 1)] = 2
+            col_cursor = 0
+            while col_cursor < len(TIMETABLE_COLUMNS):
+                col = TIMETABLE_COLUMNS[col_cursor]
+                c_num = 2 + col_cursor
+                if col["type"] in ("break", "lunch"):
+                    row.append(col["title"])
+                    style_grid[(r_num, c_num)] = 3
+                    col_cursor += 1
+                    continue
+                p_idx = col["period_index"]
+                if day == "Saturday" and (not saturday_enabled or p_idx not in saturday_periods):
+                    row.append("AICTE ACTIVITY")
+                    style_grid[(r_num, c_num)] = 3
+                    col_cursor += 1
+                    continue
+                cell_entries = grid[day].get(p_idx, [])
+                if not cell_entries:
+                    row.append("-")
+                    style_grid[(r_num, c_num)] = 2
+                    col_cursor += 1
+                    continue
+                ent = cell_entries[0]
+                subj_title = f"{ent['subject_code']} - {ent['subject_name']}" if ent.get("subject_code") else ent["subject_name"]
+                text = f"{subj_title} ({ent['faculty_name']})" + (f" [{ent['room_name']}]" if ent.get("room_name") else "")
+                if ent.get("is_merged"):
+                    partners = ent.get("merged_with") or []
+                    text += f" [MERGED w/ {', '.join(partners)}]" if partners else " [MERGED]"
+                merged = False
+                if ent.get("is_lab") and col_cursor + 1 < len(TIMETABLE_COLUMNS):
+                    nxt_col = TIMETABLE_COLUMNS[col_cursor + 1]
+                    if nxt_col["type"] == "teaching":
+                        nxt_entries = grid[day].get(nxt_col["period_index"], [])
+                        if nxt_entries and nxt_entries[0].get("subject_id") == ent.get("subject_id"):
+                            merged = True
+                if merged:
+                    row.append(text + " [LAB]")
+                    row.append("")
+                    style_grid[(r_num, c_num)] = 4
+                    style_grid[(r_num, c_num + 1)] = 4
+                    merges.append(f"{_col_letter(c_num)}{r_num}:{_col_letter(c_num + 1)}{r_num}")
+                    col_cursor += 2
+                else:
+                    row.append(text)
+                    style_grid[(r_num, c_num)] = 4 if ent.get("is_lab") else 2
+                    col_cursor += 1
+            rows.append(row)
 
-            for d_idx, day in enumerate(ALL_WEEK_DAYS):
-                r_num = 3 + d_idx
-                row = [day]
-                style_grid[(r_num, 1)] = 2
-                col_cursor = 0
-                while col_cursor < len(TIMETABLE_COLUMNS):
-                    col = TIMETABLE_COLUMNS[col_cursor]
-                    c_num = 2 + col_cursor
-                    if col["type"] in ("break", "lunch"):
-                        row.append(col["title"])
-                        style_grid[(r_num, c_num)] = 3
-                        col_cursor += 1
-                        continue
-                    p_idx = col["period_index"]
-                    if day == "Saturday" and (not saturday_enabled or p_idx not in saturday_periods):
-                        row.append("AICTE ACTIVITY")
-                        style_grid[(r_num, c_num)] = 3
-                        col_cursor += 1
-                        continue
-                    cell_entries = grid[day].get(p_idx, [])
-                    if not cell_entries:
-                        row.append("Free")
-                        col_cursor += 1
-                        continue
-                    ent = cell_entries[0]
-                    subj_title = f"{ent['subject_code']} - {ent['subject_name']}" if ent.get("subject_code") else ent["subject_name"]
-                    text = f"{subj_title} ({ent['faculty_name']})" + (f" [{ent['room_name']}]" if ent.get("room_name") else "")
-                    merged = False
-                    if ent.get("is_lab") and col_cursor + 1 < len(TIMETABLE_COLUMNS):
-                        nxt_col = TIMETABLE_COLUMNS[col_cursor + 1]
-                        if nxt_col["type"] == "teaching":
-                            nxt_entries = grid[day].get(nxt_col["period_index"], [])
-                            if nxt_entries and nxt_entries[0].get("subject_id") == ent.get("subject_id"):
-                                merged = True
-                    if merged:
-                        row.append(text + " [LAB]")
-                        row.append("")
-                        style_grid[(r_num, c_num)] = 4
-                        style_grid[(r_num, c_num + 1)] = 4
-                        merges.append(f"{_col_letter(c_num)}{r_num}:{_col_letter(c_num + 1)}{r_num}")
-                        col_cursor += 2
-                    else:
-                        row.append(text)
-                        style_grid[(r_num, c_num)] = 4 if ent.get("is_lab") else 2
-                        col_cursor += 1
-                rows.append(row)
+        raw_title = f"{display_dept} {sem}-{sec_str}" if len(departments) > 1 else f"Sem {sem} Sec {sec_str}"
+        sheet_title = _safe_sheet_name(raw_title, used_sheet_names)
+        sheets.append((sheet_title, _build_sheet_xml(rows, merges, style_grid)))
 
-            sheet_title = f"Sem {sem} Sec {sec_str}"[:31]
-            sheets.append((sheet_title, _build_sheet_xml(rows, merges, style_grid)))
-
-    # 2. Faculty-Wise Timetable Sheet (Days vertical, Time horizontal per faculty)
+    # 2. Faculty-Wise Timetable Sheet (deduplicating merged classes so combined branches show in one cell)
     fac_entries: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for e in entries:
         fac_entries[f"{e['faculty_name']} ({e['faculty_id']})"].append(e)
 
-    fac_rows: List[List[str]] = [[f"Faculty-Wise Timetable | {department} | {banner}"]]
+    fac_rows: List[List[str]] = [[f"Faculty-Wise Timetable | {dept_header} | {banner}"]]
     fac_merges = ["A1:I1"]
     fac_styles: Dict[Tuple[int, int], int] = {(1, 1): 1}
     row_ptr = 2
@@ -453,30 +518,55 @@ def generate_excel_bytes(
                     p_idx = col["period_index"]
                     c_list = f_grid[day].get(p_idx, [])
                     if c_list:
-                        e = c_list[0]
-                        subj_ref = e.get("subject_code") or e.get("subject_name") or "Subject"
-                        row.append(f"Sem {e['semester']} {e['section']}: {subj_ref} ({e.get('room_name') or 'Room'})")
+                        first = c_list[0]
+                        subj_ref = first.get("subject_code") or first.get("subject_name") or "Subject"
+                        cls_labels = []
+                        seen_cls: Set[str] = set()
+                        for ce in c_list:
+                            ce_dept = get_item_department(ce, setup_snapshot)
+                            lbl = f"{ce_dept} {ce['semester']}-{ce['section']}" if ce_dept else f"Sem {ce['semester']} {ce['section']}"
+                            if lbl not in seen_cls:
+                                seen_cls.add(lbl)
+                                cls_labels.append(lbl)
+                        merged_tag = " [MERGED]" if len(cls_labels) > 1 or first.get("is_merged") else ""
+                        row.append(f"{' + '.join(cls_labels)}: {subj_ref} ({first.get('room_name') or 'Room'}){merged_tag}")
                     elif day == "Saturday" and (not saturday_enabled or p_idx not in saturday_periods):
                         row.append("AICTE ACTIVITY")
                     else:
-                        row.append("Free")
+                        row.append("-")
             fac_rows.append(row)
             row_ptr += 1
         fac_rows.append([""])
         row_ptr += 1
 
-    sheets.append(("Faculty Timetable", _build_sheet_xml(fac_rows, fac_merges, fac_styles)))
+    sheets.append((_safe_sheet_name("Faculty Timetable", used_sheet_names), _build_sheet_xml(fac_rows, fac_merges, fac_styles)))
 
-    # 3. Overall Timetable Sheet
+    # 3. Overall Timetable Sheet (includes Department & Merged columns)
     overall_rows: List[List[str]] = [
-        [f"Overall Department Timetable | {department} | {banner}"],
-        ["Semester", "Section", "Day", "Period / Time", "Subject Code", "Subject Name", "Type", "Faculty", "Room/Lab"],
+        [f"Overall Timetable | {dept_header} | {banner}"],
+        ["Department", "Semester", "Section", "Day", "Period / Time", "Subject Code", "Subject Name", "Type", "Faculty", "Room/Lab", "Merged"],
     ]
     overall_styles: Dict[Tuple[int, int], int] = {(1, 1): 1}
-    for c_i in range(1, 10):
+    for c_i in range(1, 12):
         overall_styles[(2, c_i)] = 1
-    for e in sorted(entries, key=lambda x: (int(x["semester"]), str(x["section"]), ALL_WEEK_DAYS.index(x["day"]), int(x["period_index"]))):
+    for e in sorted(
+        entries,
+        key=lambda x: (
+            get_item_department(x, setup_snapshot),
+            int(x["semester"]),
+            str(x["section"]),
+            ALL_WEEK_DAYS.index(x["day"]),
+            int(x["period_index"]),
+        ),
+    ):
+        e_dept = get_item_department(e, setup_snapshot)
+        merged_str = (
+            f"Yes ({', '.join(e.get('merged_with') or [])})"
+            if e.get("is_merged") and (e.get("merged_with") or [])
+            else ("Yes" if e.get("is_merged") else "-")
+        )
         overall_rows.append([
+            e_dept or "-",
             f"Sem {e['semester']}",
             str(e["section"]),
             e["day"],
@@ -486,12 +576,13 @@ def generate_excel_bytes(
             e["subject_type"],
             f"{e['faculty_name']} ({e['faculty_id']})",
             e.get("room_name") or "-",
+            merged_str,
         ])
-    sheets.append(("Overall Timetable", _build_sheet_xml(overall_rows, ["A1:I1"], overall_styles)))
+    sheets.append((_safe_sheet_name("Overall Timetable", used_sheet_names), _build_sheet_xml(overall_rows, ["A1:K1"], overall_styles)))
 
     # 4. Faculty Workload Report Sheet
     wl_rows: List[List[str]] = [
-        [f"Faculty Workload Report | {department} | {banner}"],
+        [f"Faculty Workload Report | {dept_header} | {banner}"],
         ["Faculty ID", "Faculty Name", "Total Weekly Hours", "Consecutive Periods", "1-Hr Relaxations Achieved", "Classes Per Day"],
     ]
     wl_styles: Dict[Tuple[int, int], int] = {(1, 1): 1}
@@ -507,7 +598,7 @@ def generate_excel_bytes(
             str(w["relaxation_periods_achieved"]),
             per_day_str,
         ])
-    sheets.append(("Workload Report", _build_sheet_xml(wl_rows, ["A1:F1"], wl_styles)))
+    sheets.append((_safe_sheet_name("Workload Report", used_sheet_names), _build_sheet_xml(wl_rows, ["A1:F1"], wl_styles)))
 
     # Package as .xlsx ZIP archive
     buf = io.BytesIO()

@@ -614,6 +614,7 @@ export const ManualEditModal: React.FC<ManualEditModalProps> = ({
     setSuggestions([]);
     try {
       const res = await api.editEntry(setupId, {
+        department: entry.department,
         semester: entry.semester,
         section: entry.section,
         old_day: entry.day,
@@ -646,8 +647,8 @@ export const ManualEditModal: React.FC<ManualEditModalProps> = ({
               Edit Timetable Slot · {entry.subject_code || entry.subject_name}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Semester {entry.semester} · Section {entry.section} · {entry.subject_name}{' '}
-              {isLabBlock ? '(2-Period Lab Session)' : ''}
+              {entry.department ? `${entry.department} · ` : ''}Semester {entry.semester} · Section {entry.section} ·{' '}
+              {entry.subject_name} {isLabBlock ? '(2-Period Lab Session)' : ''}
             </p>
           </div>
           <button
@@ -660,6 +661,15 @@ export const ManualEditModal: React.FC<ManualEditModalProps> = ({
         </div>
 
         <div className="p-6 space-y-4">
+          {(entry.is_merged || entry.merge_group_id) && (
+            <div className="p-3 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-lg text-xs text-violet-900 dark:text-violet-200 font-medium">
+              Merged class: Moving or updating this slot updates all linked classes together
+              {entry.merged_with && entry.merged_with.length > 0
+                ? ` (${entry.merged_with.join(', ')})`
+                : ''}
+              .
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Day</label>
@@ -741,7 +751,9 @@ export const ManualEditModal: React.FC<ManualEditModalProps> = ({
                   <div>{ce.reason}</div>
                   {ce.second_assignment && (
                     <div className="text-red-800 dark:text-red-200">
-                      Conflicting class: Sem {ce.second_assignment.semester} Sec {ce.second_assignment.section} ·{' '}
+                      Conflicting class:{' '}
+                      {ce.second_assignment.department ? `${ce.second_assignment.department} · ` : ''}
+                      Sem {ce.second_assignment.semester} Sec {ce.second_assignment.section} ·{' '}
                       {ce.second_assignment.subject_code || ce.second_assignment.subject_name} (
                       {ce.second_assignment.time})
                     </div>

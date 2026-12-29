@@ -203,6 +203,7 @@ function normalizeAssignment(a: Partial<SubjectAssignment>, setupId: string): Su
   const labDur = Number(a.lab_duration || (subjType === 'Lab' || subjType === 'Practical' ? 2 : 1));
   return {
     setup_id: setupId,
+    department: String(a.department || '').trim().slice(0, 120),
     semester: Number(a.semester || 1),
     section: String(a.section || '').trim(),
     subject_id: Number(a.subject_id || 0),
@@ -216,11 +217,14 @@ function normalizeAssignment(a: Partial<SubjectAssignment>, setupId: string): Su
     room_name: String(a.room_name || '').slice(0, 120),
     lab_duration: labDur,
     preferences: String(a.preferences || '').trim().slice(0, 500),
+    merge_group_id: String(a.merge_group_id || '').trim().slice(0, 80),
+    merge_group_label: String(a.merge_group_label || '').trim().slice(0, 200),
   };
 }
 
 function normalizeEntry(e: Partial<TimetableEntry>): TimetableEntry {
   return {
+    department: String(e.department || '').trim().slice(0, 120),
     semester: Number(e.semester || 1),
     section: String(e.section || ''),
     day: String(e.day || ''),
@@ -238,6 +242,10 @@ function normalizeEntry(e: Partial<TimetableEntry>): TimetableEntry {
     lab_session_id: String(e.lab_session_id || ''),
     duration: Number(e.duration || 1),
     is_manual_edit: Boolean(e.is_manual_edit),
+    is_merged: Boolean(e.is_merged),
+    merge_group_id: String(e.merge_group_id || '').trim().slice(0, 80),
+    merge_group_label: String(e.merge_group_label || '').trim().slice(0, 200),
+    merged_with: Array.isArray(e.merged_with) ? e.merged_with.map(String) : [],
   };
 }
 
@@ -294,13 +302,33 @@ function docToSubject(data: Record<string, any>): Subject {
 }
 
 function docToSetup(id: string, data: Record<string, any>): TimetableSetup {
+  const legacyDept = String(data.department || '');
+  const departments = Array.isArray(data.departments) && data.departments.length > 0
+    ? data.departments.map((d: any) => String(d || '').trim()).filter(Boolean)
+    : legacyDept
+      ? [legacyDept]
+      : [];
+  const rawSections = (data.sections && typeof data.sections === 'object' ? data.sections : {}) as Record<string, string[]>;
+  const rawSectionsByDept = (
+    data.sectionsByDept && typeof data.sectionsByDept === 'object'
+      ? data.sectionsByDept
+      : {}
+  ) as Record<string, Record<string, string[]>>;
+  const sectionsByDept: Record<string, Record<string, string[]>> =
+    Object.keys(rawSectionsByDept).length > 0
+      ? rawSectionsByDept
+      : departments.length === 1 && Object.keys(rawSections).length > 0
+        ? { [departments[0]]: rawSections }
+        : {};
   return {
     id,
     college_name: String(data.collegeName || ''),
-    department: String(data.department || ''),
+    department: legacyDept || departments.join(', ').slice(0, 120),
+    departments,
     semester_group: (data.semesterGroup || 'odd') as TimetableSetup['semester_group'],
     semesters: Array.isArray(data.semesters) ? data.semesters.map(Number) : [],
-    sections: (data.sections && typeof data.sections === 'object' ? data.sections : {}) as Record<string, string[]>,
+    sections: rawSections,
+    sections_by_dept: sectionsByDept,
     working_days: Array.isArray(data.workingDays) ? data.workingDays.map(String) : [...DEFAULT_WORKING_DAYS],
     saturday_enabled: Boolean(data.saturdayEnabled),
     saturday_periods: Array.isArray(data.saturdayPeriods) ? data.saturdayPeriods.map(Number) : [0, 1, 2, 3],
@@ -310,9 +338,11 @@ function docToSetup(id: string, data: Record<string, any>): TimetableSetup {
     sample_outdated: Boolean(data.sampleOutdated),
     has_manual_edits: Boolean(data.hasManualEdits),
     assignments: Array.isArray(data.assignments)
-      ? data.assignments.map((a: any) => normalizeAssignment(a, id))
+      ? data.assignments.map((a: any) => normalizeAssignment({ ...a, department: a?.department || departments[0] || legacyDept }, id))
       : [],
-    entries: Array.isArray(data.entries) ? data.entries.map((e: any) => normalizeEntry(e)) : [],
+    entries: Array.isArray(data.entries)
+      ? data.entries.map((e: any) => normalizeEntry({ ...e, department: e?.department || departments[0] || legacyDept }))
+      : [],
     created_at: tsToIso(data.createdAt),
     updated_at: tsToIso(data.updatedAt),
   };
@@ -1147,14 +1177,47 @@ export const api = {
     const collegeName = (payload.college_name !== undefined ? payload.college_name : existing?.college_name || '')
       .trim()
       .slice(0, 180);
-    const department = (payload.department !== undefined ? payload.department : existing?.department || '')
+    const incomingDepts = payload.departments !== undefined
+      ? payload.departments
+      : existing?.departments;
+    const rawDeptList = Array.isArray(incomingDepts) && incomingDepts.length > 0
+      ? incomingDepts
+      : ((payload.department !== undefined ? payload.department : existing?.department || '')
+          .split(',')
+          .map((d) => d.trim())
+          .filter(Boolean));
+    const departments = Array.from(new Set(rawDeptList.map((d) => String(d).trim().slice(0, 120)).filter(Boolean))).slice(0, 30);
+    const department = (
+      departments.length > 0
+        ? departments.join(', ')
+        : (payload.department !== undefined ? payload.department : existing?.department || '')
+    )
       .trim()
       .slice(0, 120);
     const semesterGroup = (payload.semester_group || existing?.semester_group || 'odd') as TimetableSetup['semester_group'];
     const semesters = (payload.semesters !== undefined ? payload.semesters : existing?.semesters || [])
       .map(Number)
       .slice(0, 16);
-    const sections = (payload.sections !== undefined ? payload.sections : existing?.sections || {}) as Record<string, string[]>;
+    const sectionsRaw = (payload.sections !== undefined ? payload.sections : existing?.sections || {}) as Record<string, string[]>;
+    const sections: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(sectionsRaw).slice(0, 16)) {
+      sections[String(k)] = Array.isArray(v) ? v.map(String).filter(Boolean) : [];
+    }
+    const sectionsByDeptRaw = (
+      payload.sections_by_dept !== undefined
+        ? payload.sections_by_dept
+        : (existing?.sections_by_dept || {})
+    ) as Record<string, Record<string, string[]>>;
+    const sectionsByDept: Record<string, Record<string, string[]>> = {};
+    for (const [dKey, semMap] of Object.entries(sectionsByDeptRaw).slice(0, 30)) {
+      if (semMap && typeof semMap === 'object') {
+        const cleanSemMap: Record<string, string[]> = {};
+        for (const [sKey, list] of Object.entries(semMap).slice(0, 16)) {
+          cleanSemMap[String(sKey)] = Array.isArray(list) ? list.map(String).filter(Boolean) : [];
+        }
+        sectionsByDept[String(dKey)] = cleanSemMap;
+      }
+    }
     const workingDays = (payload.working_days !== undefined ? payload.working_days : existing?.working_days || [...DEFAULT_WORKING_DAYS])
       .map(String)
       .slice(0, 7);
@@ -1165,8 +1228,8 @@ export const api = {
     const preferRelaxation = payload.prefer_relaxation !== undefined ? Boolean(payload.prefer_relaxation) : (existing?.prefer_relaxation ?? true);
     const currentStep = Math.min(15, Math.max(1, Number(payload.current_step ?? existing?.current_step ?? 1)));
 
-    if (department) {
-      await upsertDepartmentInternal(department);
+    for (const dName of departments) {
+      await upsertDepartmentInternal(dName);
     }
 
     const subjMap = new Map(subjects.map((s) => [s.id, s]));
@@ -1182,6 +1245,7 @@ export const api = {
             const room = norm.room_id ? roomMap.get(norm.room_id) : undefined;
             return {
               ...norm,
+              department: norm.department || departments[0] || department,
               subject_code: subj ? subj.code : norm.subject_code,
               subject_name: subj ? subj.name : norm.subject_name,
               subject_type: (a.subject_type || (subj ? subj.subject_type : norm.subject_type)) as SubjectAssignment['subject_type'],
@@ -1200,15 +1264,33 @@ export const api = {
       const normKey = (list: SubjectAssignment[]) =>
         JSON.stringify(
           [...list]
-            .map((a) => [a.semester, a.section, a.subject_id, a.weekly_hours, a.faculty_id, a.room_id ?? null, a.lab_duration])
-            .sort((x, y) => Number(x[0]) - Number(y[0]) || String(x[1]).localeCompare(String(y[1])) || Number(x[2]) - Number(y[2]))
+            .map((a) => [
+              a.department || '',
+              a.semester,
+              a.section,
+              a.subject_id,
+              a.weekly_hours,
+              a.faculty_id,
+              a.room_id ?? null,
+              a.lab_duration,
+              a.merge_group_id || '',
+            ])
+            .sort(
+              (x, y) =>
+                String(x[0]).localeCompare(String(y[0])) ||
+                Number(x[1]) - Number(y[1]) ||
+                String(x[2]).localeCompare(String(y[2])) ||
+                Number(x[3]) - Number(y[3])
+            )
         );
       const assignmentsChanged =
         payload.assignments !== undefined && normKey(existing.assignments) !== normKey(nextAssignments);
       const inputsChanged =
         department !== existing.department ||
+        JSON.stringify(departments) !== JSON.stringify(existing.departments || (existing.department ? [existing.department] : [])) ||
         JSON.stringify([...semesters].sort((a, b) => a - b)) !== JSON.stringify([...existing.semesters].sort((a, b) => a - b)) ||
         JSON.stringify(sections) !== JSON.stringify(existing.sections) ||
+        JSON.stringify(sectionsByDept) !== JSON.stringify(existing.sections_by_dept || {}) ||
         JSON.stringify(workingDays) !== JSON.stringify(existing.working_days) ||
         saturdayEnabled !== existing.saturday_enabled ||
         JSON.stringify([...saturdayPeriods].sort((a, b) => a - b)) !== JSON.stringify([...existing.saturday_periods].sort((a, b) => a - b)) ||
@@ -1232,9 +1314,11 @@ export const api = {
         await updateDoc(docRef, {
           collegeName,
           department,
+          departments,
           semesterGroup,
           semesters,
           sections: sanitizeValue(sections),
+          sectionsByDept: sanitizeValue(sectionsByDept),
           workingDays,
           saturdayEnabled,
           saturdayPeriods,
@@ -1253,9 +1337,11 @@ export const api = {
           ownerId: uid,
           collegeName,
           department,
+          departments,
           semesterGroup,
           semesters,
           sections: sanitizeValue(sections),
+          sectionsByDept: sanitizeValue(sectionsByDept),
           workingDays,
           saturdayEnabled,
           saturdayPeriods,
@@ -1280,9 +1366,11 @@ export const api = {
       id: setupId,
       college_name: collegeName,
       department,
+      departments,
       semester_group: semesterGroup,
       semesters,
       sections,
+      sections_by_dept: sectionsByDept,
       working_days: workingDays,
       saturday_enabled: saturdayEnabled,
       saturday_periods: saturdayPeriods,
@@ -1374,6 +1462,7 @@ export const api = {
   editEntry: async (
     setupId: string,
     payload: {
+      department?: string;
       semester: number;
       section: string;
       old_day: string;

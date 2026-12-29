@@ -4,9 +4,11 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Link2,
   Plus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ApiError, api } from '../api';
 import {
@@ -37,18 +39,107 @@ interface SetupWizardProps {
 }
 
 const STEP_TITLES: Record<number, string> = {
-  1: 'Step 1 of 10 – Department & College Details',
+  1: 'Step 1 of 10 – Departments & College Details',
   2: 'Step 2 of 10 – Semester Group Selection',
   3: 'Step 3 of 10 – Individual Semesters Selection',
-  4: 'Step 4 of 10 – Sections Configuration',
+  4: 'Step 4 of 10 – Sections Configuration per Department',
   5: 'Step 5 of 10 – Classrooms & Laboratories',
   6: 'Step 6 of 10 – Faculty Selection & Verification',
-  7: 'Step 7 of 10 – Subject & Faculty Assignments',
+  7: 'Step 7 of 10 – Subject, Faculty & Merged Class Assignments',
   8: 'Step 8 of 10 – Faculty Availability & Preferences',
   9: 'Step 9 of 10 – Working Days & Fixed Schedule Settings',
   10: 'Step 10 of 10 – Review Inputs & Generate Timetable',
   11: 'Sample Timetable Preview & Validation',
 };
+
+const deriveInitialDepartments = (s: TimetableSetup): string[] => {
+  if (Array.isArray(s.departments) && s.departments.length > 0) {
+    return Array.from(new Set(s.departments.map((d) => d.trim()).filter(Boolean)));
+  }
+  if (s.department && s.department.trim()) {
+    return Array.from(
+      new Set(
+        s.department
+          .split(',')
+          .map((d) => d.trim())
+          .filter(Boolean)
+      )
+    );
+  }
+  return [];
+};
+
+const deriveInitialSectionsByDept = (
+  s: TimetableSetup,
+  depts: string[]
+): Record<string, Record<string, string[]>> => {
+  const copy: Record<string, Record<string, string[]>> = {};
+  if (s.sections_by_dept && Object.keys(s.sections_by_dept).length > 0) {
+    for (const [d, semMap] of Object.entries(s.sections_by_dept)) {
+      copy[d] = {};
+      for (const [semKey, secs] of Object.entries(semMap || {})) {
+        copy[d][semKey] = Array.isArray(secs) ? [...secs] : [];
+      }
+    }
+    return copy;
+  }
+  if (depts.length > 0 && s.sections && Object.keys(s.sections).length > 0) {
+    for (const d of depts) {
+      copy[d] = {};
+      for (const [semKey, secs] of Object.entries(s.sections)) {
+        copy[d][semKey] = Array.isArray(secs) ? [...secs] : [];
+      }
+    }
+  }
+  return copy;
+};
+
+const buildSummarySections = (
+  semesters: number[],
+  depts: string[],
+  sectionsByDept: Record<string, Record<string, string[]>>
+): Record<string, string[]> => {
+  const out: Record<string, string[]> = {};
+  for (const sem of semesters) {
+    const semKey = String(sem);
+    const seen: string[] = [];
+    for (const d of depts) {
+      for (const sec of sectionsByDept[d]?.[semKey] || []) {
+        if (!seen.includes(sec)) seen.push(sec);
+      }
+    }
+    if (seen.length > 0) out[semKey] = seen;
+  }
+  return out;
+};
+
+const filterSectionsBySelected = (
+  semesters: number[],
+  depts: string[],
+  sectionsByDept: Record<string, Record<string, string[]>>
+): Record<string, Record<string, string[]>> => {
+  const allowedSems = new Set(semesters.map((s) => String(s)));
+  const out: Record<string, Record<string, string[]>> = {};
+  for (const d of depts) {
+    const src = sectionsByDept[d] || {};
+    const deptOut: Record<string, string[]> = {};
+    for (const [semKey, secs] of Object.entries(src)) {
+      if (allowedSems.has(semKey) && Array.isArray(secs) && secs.length > 0) {
+        deptOut[semKey] = [...secs];
+      }
+    }
+    out[d] = deptOut;
+  }
+  return out;
+};
+
+const getSemestersForGroup = (group: 'odd' | 'even' | 'both'): number[] =>
+  group === 'odd' ? [1, 3, 5, 7] : group === 'even' ? [2, 4, 6, 8] : [1, 2, 3, 4, 5, 6, 7, 8];
+
+const makeComboKey = (dept: string, sem: number, sec: string): string => `${dept}||${sem}||${sec}`;
+
+const getAssignDept = (a: SubjectAssignment, fallbackDept: string): string =>
+  (a.department && a.department.trim()) || fallbackDept || '';
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
   setup,
@@ -62,13 +153,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 }) => {
   const [step, setStep] = useState<number>(setup.current_step || 1);
   const [collegeName, setCollegeName] = useState(setup.college_name || '');
-  const [department, setDepartment] = useState(setup.department || '');
+  const [selectedDepartments, setSelectedDepartments] = useState<string[]>(() =>
+    deriveInitialDepartments(setup)
+  );
+  const [customDeptInput, setCustomDeptInput] = useState('');
   const [semesterGroup, setSemesterGroup] = useState<'odd' | 'even' | 'both'>(
     setup.semester_group || 'odd'
   );
   const [semesters, setSemesters] = useState<number[]>(setup.semesters || []);
-  const [sections, setSections] = useState<Record<string, string[]>>(setup.sections || {});
+  const [sectionsByDept, setSectionsByDept] = useState<Record<string, Record<string, string[]>>>(() =>
+    deriveInitialSectionsByDept(setup, deriveInitialDepartments(setup))
+  );
   const [assignments, setAssignments] = useState<SubjectAssignment[]>(setup.assignments || []);
+
+  const department = selectedDepartments.join(', ').slice(0, 120);
+  const primaryDepartment = selectedDepartments[0] || '';
+  const sections = buildSummarySections(semesters, selectedDepartments, sectionsByDept);
   const [workingDays, setWorkingDays] = useState<string[]>(
     setup.working_days?.length ? setup.working_days : [...DEFAULT_WORKING_DAYS]
   );
@@ -107,6 +207,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [formLabDur, setFormLabDur] = useState<number>(
     typeof initialDraft.formLabDur === 'number' ? initialDraft.formLabDur : 2
   );
+  const [assignMode, setAssignMode] = useState<'single' | 'merge'>(
+    initialDraft.assignMode === 'merge' ? 'merge' : 'single'
+  );
+  const [mergeSelectedKeys, setMergeSelectedKeys] = useState<string[]>([]);
+  const [mergeLabelInput, setMergeLabelInput] = useState<string>('');
 
   const [showAddFaculty, setShowAddFaculty] = useState(false);
   const [showAddSubject, setShowAddSubject] = useState(false);
@@ -126,9 +231,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     step,
     collegeName,
     department,
+    selectedDepartments,
     semesterGroup,
     semesters,
     sections,
+    sectionsByDept,
     workingDays,
     saturdayEnabled,
     saturdayPeriods,
@@ -141,9 +248,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     step,
     collegeName,
     department,
+    selectedDepartments,
     semesterGroup,
     semesters,
     sections,
+    sectionsByDept,
     workingDays,
     saturdayEnabled,
     saturdayPeriods,
@@ -155,13 +264,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   useEffect(() => {
     hydratedSetupIdRef.current = setup.id;
     pendingAutoSaveRef.current = false;
+    const initDepts = deriveInitialDepartments(setup);
     setStep(setup.current_step || 1);
     setCollegeName(setup.college_name || '');
-    setDepartment(setup.department || '');
+    setSelectedDepartments(initDepts);
+    setCustomDeptInput('');
     setSemesterGroup(setup.semester_group || 'odd');
     setSemesters(setup.semesters || []);
-    setSections(setup.sections || {});
+    setSectionsByDept(deriveInitialSectionsByDept(setup, initDepts));
     setAssignments(setup.assignments || []);
+    setMergeSelectedKeys([]);
+    setMergeLabelInput('');
     setWorkingDays(setup.working_days?.length ? setup.working_days : [...DEFAULT_WORKING_DAYS]);
     setSaturdayEnabled(Boolean(setup.saturday_enabled));
     setSaturdayPeriods(setup.saturday_periods?.length ? setup.saturday_periods : [0, 1, 2, 3]);
@@ -194,6 +307,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           formHours,
           formType,
           formLabDur,
+          assignMode,
         })
       );
     } catch {
@@ -210,6 +324,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     formHours,
     formType,
     formLabDur,
+    assignMode,
   ]);
 
   // Automatic debounced persistence so every typed/spoken/selected input is saved in Firebase Firestore and never lost
@@ -220,12 +335,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       return;
     }
 
+    const setupDepts = deriveInitialDepartments(setup);
+    const setupSecsByDept = deriveInitialSectionsByDept(setup, setupDepts);
+    const filteredSecsByDept = filterSectionsBySelected(
+      semesters,
+      selectedDepartments,
+      sectionsByDept
+    );
     const changed =
       collegeName !== (setup.college_name || '') ||
-      department.trim() !== (setup.department || '') ||
+      JSON.stringify(selectedDepartments) !== JSON.stringify(setupDepts) ||
       semesterGroup !== (setup.semester_group || 'odd') ||
       JSON.stringify(semesters) !== JSON.stringify(setup.semesters || []) ||
-      JSON.stringify(sections) !== JSON.stringify(setup.sections || {}) ||
+      JSON.stringify(filteredSecsByDept) !== JSON.stringify(setupSecsByDept) ||
       JSON.stringify(workingDays) !== JSON.stringify(setup.working_days || []) ||
       saturdayEnabled !== Boolean(setup.saturday_enabled) ||
       JSON.stringify(saturdayPeriods) !== JSON.stringify(setup.saturday_periods || [0, 1, 2, 3]) ||
@@ -237,13 +359,20 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     const timer = window.setTimeout(async () => {
       try {
         const s = latestStateRef.current;
+        const prunedSecsByDept = filterSectionsBySelected(
+          s.semesters,
+          s.selectedDepartments,
+          s.sectionsByDept
+        );
         const saved = await api.saveProgress({
           id: s.id,
           college_name: s.collegeName,
           department: s.department.trim(),
+          departments: s.selectedDepartments,
           semester_group: s.semesterGroup,
           semesters: s.semesters,
-          sections: s.sections,
+          sections: buildSummarySections(s.semesters, s.selectedDepartments, prunedSecsByDept),
+          sections_by_dept: prunedSecsByDept,
           working_days: s.workingDays,
           saturday_enabled: s.saturdayEnabled,
           saturday_periods: s.saturdayPeriods,
@@ -265,10 +394,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setup.id,
     step,
     collegeName,
-    department,
+    selectedDepartments,
     semesterGroup,
     semesters,
-    sections,
+    sectionsByDept,
     workingDays,
     saturdayEnabled,
     saturdayPeriods,
@@ -282,13 +411,20 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       const s = latestStateRef.current;
       if (s.step === 11) return;
       pendingAutoSaveRef.current = false;
+      const prunedSecsByDept = filterSectionsBySelected(
+        s.semesters,
+        s.selectedDepartments,
+        s.sectionsByDept
+      );
       const payload = {
         id: s.id,
         college_name: s.collegeName,
         department: s.department.trim(),
+        departments: s.selectedDepartments,
         semester_group: s.semesterGroup,
         semesters: s.semesters,
-        sections: s.sections,
+        sections: buildSummarySections(s.semesters, s.selectedDepartments, prunedSecsByDept),
+        sections_by_dept: prunedSecsByDept,
         working_days: s.workingDays,
         saturday_enabled: s.saturdayEnabled,
         saturday_periods: s.saturdayPeriods,
@@ -319,17 +455,27 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   }, []);
 
   // Persist to Firebase Firestore + localStorage mirror
-  const persistStep = async (targetStep: number, overrideAssignments?: SubjectAssignment[]) => {
+  const persistStep = async (
+    targetStep: number,
+    overrideAssignments?: SubjectAssignment[],
+    overrideDepts?: string[],
+    overrideSectionsByDept?: Record<string, Record<string, string[]>>
+  ) => {
     setSaving(true);
     setError('');
     try {
+      const deptsToSave = overrideDepts ?? selectedDepartments;
+      const rawSecByDeptToSave = overrideSectionsByDept ?? sectionsByDept;
+      const secByDeptToSave = filterSectionsBySelected(semesters, deptsToSave, rawSecByDeptToSave);
       const saved = await api.saveProgress({
         id: setup.id,
         college_name: collegeName,
-        department: department.trim(),
+        department: deptsToSave.join(', ').slice(0, 120),
+        departments: deptsToSave,
         semester_group: semesterGroup,
         semesters,
-        sections,
+        sections: buildSummarySections(semesters, deptsToSave, secByDeptToSave),
+        sections_by_dept: secByDeptToSave,
         working_days: workingDays,
         saturday_enabled: saturdayEnabled,
         saturday_periods: saturdayPeriods,
@@ -350,10 +496,52 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     }
   };
 
+  const addDepartment = (rawName: string): string[] => {
+    const clean = rawName.trim();
+    if (!clean) return selectedDepartments;
+    if (selectedDepartments.some((d) => d.toLowerCase() === clean.toLowerCase())) {
+      setCustomDeptInput('');
+      return selectedDepartments;
+    }
+    const nextDepts = [...selectedDepartments, clean];
+    setSelectedDepartments(nextDepts);
+    setSectionsByDept((prev) => {
+      if (prev[clean]) return prev;
+      const semMap: Record<string, string[]> = {};
+      for (const sem of semesters) {
+        semMap[String(sem)] = ['A'];
+      }
+      return { ...prev, [clean]: semMap };
+    });
+    setCustomDeptInput('');
+    return nextDepts;
+  };
+
+  const toggleDepartmentSelection = (deptName: string) => {
+    const exists = selectedDepartments.some((d) => d.toLowerCase() === deptName.toLowerCase());
+    if (exists) {
+      setSelectedDepartments((prev) => prev.filter((d) => d.toLowerCase() !== deptName.toLowerCase()));
+    } else {
+      addDepartment(deptName);
+    }
+  };
+
+  const removeDepartment = (deptName: string) => {
+    setSelectedDepartments((prev) => prev.filter((d) => d !== deptName));
+  };
+
   const handleNext = async () => {
     setError('');
-    if (step === 1 && !department.trim()) {
-      setError('Please select or enter a department name.');
+    if (step === 1) {
+      let nextDepts = selectedDepartments;
+      if (customDeptInput.trim()) {
+        nextDepts = addDepartment(customDeptInput);
+      }
+      if (nextDepts.length === 0) {
+        setError('Please select or add at least one department/branch.');
+        return;
+      }
+      await persistStep(2, undefined, nextDepts);
       return;
     }
     if (step === 3 && semesters.length === 0) {
@@ -361,15 +549,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       return;
     }
     if (step === 4) {
-      for (const sem of semesters) {
-        if (!sections[String(sem)] || sections[String(sem)].length === 0) {
-          setError(`Please configure at least one section for Semester ${sem}.`);
+      for (const dept of selectedDepartments) {
+        const deptMap = sectionsByDept[dept] || {};
+        const deptHasAny = semesters.some((sem) => (deptMap[String(sem)] || []).length > 0);
+        if (!deptHasAny) {
+          setError(`Please include at least one semester and section for ${dept}.`);
           return;
         }
       }
     }
-    if (step === 7 && assignments.length === 0) {
-      setError('Please add at least one subject assignment before continuing.');
+    if (step === 7 && activeAssignments.length === 0) {
+      setError('Please add at least one subject assignment for the selected semester(s) before continuing.');
       return;
     }
     if (step === 9 && workingDays.length === 0 && !saturdayEnabled) {
@@ -385,54 +575,102 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     await persistStep(prev);
   };
 
-  const groupSemesters =
-    semesterGroup === 'odd'
-      ? [1, 3, 5, 7]
-      : semesterGroup === 'even'
-      ? [2, 4, 6, 8]
-      : [1, 2, 3, 4, 5, 6, 7, 8];
+  const groupSemesters = getSemestersForGroup(semesterGroup);
 
   const toggleSemester = (sem: number) => {
     setSemesters((prev) => {
-      const next = prev.includes(sem) ? prev.filter((x) => x !== sem) : [...prev, sem].sort((a, b) => a - b);
-      if (!prev.includes(sem) && !sections[String(sem)]) {
-        setSections((secPrev) => ({ ...secPrev, [String(sem)]: ['A'] }));
+      const adding = !prev.includes(sem);
+      const next = adding ? [...prev, sem].sort((a, b) => a - b) : prev.filter((x) => x !== sem);
+      if (adding) {
+        setSectionsByDept((secPrev) => {
+          const updated: Record<string, Record<string, string[]>> = { ...secPrev };
+          for (const dept of selectedDepartments) {
+            const deptMap = { ...(updated[dept] || {}) };
+            if (!deptMap[String(sem)] || deptMap[String(sem)].length === 0) {
+              deptMap[String(sem)] = ['A'];
+            }
+            updated[dept] = deptMap;
+          }
+          return updated;
+        });
       }
       return next;
     });
   };
 
-  const updateSectionCount = (sem: number, count: number) => {
-    const safeCount = Math.max(1, Math.min(10, count));
-    const letters = 'ABCDEFGHIJ'.split('');
-    const cur = sections[String(sem)] || [];
-    const next: string[] = [];
-    for (let i = 0; i < safeCount; i++) {
-      next.push(cur[i] || letters[i]);
-    }
-    setSections((prev) => ({ ...prev, [String(sem)]: next }));
-  };
-
-  const updateSectionName = (sem: number, idx: number, val: string) => {
-    setSections((prev) => {
-      const arr = [...(prev[String(sem)] || [])];
-      arr[idx] = val.toUpperCase();
-      return { ...prev, [String(sem)]: arr };
+  const toggleDeptSemester = (dept: string, sem: number) => {
+    const semKey = String(sem);
+    setSectionsByDept((prev) => {
+      const deptMap = { ...(prev[dept] || {}) };
+      if ((deptMap[semKey] || []).length > 0) {
+        delete deptMap[semKey];
+      } else {
+        deptMap[semKey] = ['A'];
+      }
+      return { ...prev, [dept]: deptMap };
     });
   };
 
-  const sectionCombos: { semester: number; section: string; key: string }[] = [];
-  for (const sem of semesters) {
-    for (const sec of sections[String(sem)] || []) {
-      sectionCombos.push({ semester: sem, section: sec, key: `${sem}-${sec}` });
+  const updateSectionCount = (dept: string, sem: number, count: number) => {
+    const safeCount = Math.max(1, Math.min(10, count));
+    const letters = 'ABCDEFGHIJ'.split('');
+    const semKey = String(sem);
+    setSectionsByDept((prev) => {
+      const deptMap = { ...(prev[dept] || {}) };
+      const cur = deptMap[semKey] || [];
+      const next: string[] = [];
+      for (let i = 0; i < safeCount; i++) {
+        next.push(cur[i] || letters[i]);
+      }
+      deptMap[semKey] = next;
+      return { ...prev, [dept]: deptMap };
+    });
+  };
+
+  const updateSectionName = (dept: string, sem: number, idx: number, val: string) => {
+    const semKey = String(sem);
+    setSectionsByDept((prev) => {
+      const deptMap = { ...(prev[dept] || {}) };
+      const arr = [...(deptMap[semKey] || [])];
+      arr[idx] = val.toUpperCase();
+      deptMap[semKey] = arr;
+      return { ...prev, [dept]: deptMap };
+    });
+  };
+
+  const sectionCombos: { department: string; semester: number; section: string; key: string }[] = [];
+  for (const dept of selectedDepartments) {
+    for (const sem of semesters) {
+      for (const sec of sectionsByDept[dept]?.[String(sem)] || []) {
+        sectionCombos.push({
+          department: dept,
+          semester: sem,
+          section: sec,
+          key: makeComboKey(dept, sem, sec),
+        });
+      }
     }
   }
+
+  const activeSemSet = new Set(semesters);
+  const activeDeptSet = new Set(selectedDepartments);
+  const activeAssignmentsWithIndex = assignments
+    .map((a, idx) => ({ a, idx }))
+    .filter(({ a }) => {
+      const aDept = getAssignDept(a, primaryDepartment);
+      return (
+        (activeSemSet.size === 0 || activeSemSet.has(a.semester)) &&
+        (activeDeptSet.size === 0 || activeDeptSet.has(aDept))
+      );
+    });
+  const activeAssignments = activeAssignmentsWithIndex.map((x) => x.a);
+  const hiddenAssignmentCount = assignments.length - activeAssignments.length;
 
   useEffect(() => {
     if (sectionCombos.length > 0 && !sectionCombos.some((c) => c.key === activeAssignKey)) {
       setActiveAssignKey(sectionCombos[0].key);
     }
-  }, [semesters, sections]);
+  }, [selectedDepartments, semesters, sectionsByDept]);
 
   const handleSelectSubjectForAssign = (subjIdStr: string) => {
     setFormSubjId(subjIdStr);
@@ -446,30 +684,102 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     }
   };
 
+  const toggleMergeKey = (key: string) => {
+    setMergeSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
   const handleAddAssignment = async () => {
     setError('');
-    if (!activeAssignKey || !formSubjId || !formFacId) {
-      setError('Select a semester/section, subject, and faculty member.');
+    if (!formSubjId || !formFacId) {
+      setError('Select a subject and faculty member.');
       return;
     }
-    const [semStr, sec] = activeAssignKey.split('-');
-    const sem = Number(semStr);
     const subj = subjectsList.find((s) => s.id === Number(formSubjId));
     const fac = facultyList.find((f) => f.faculty_id === formFacId);
     const room = roomsList.find((r) => r.id === Number(formRoomId)) || null;
     if (!subj || !fac) return;
 
+    const labDur = formType === 'Lab' || formType === 'Practical' ? Number(formLabDur) : 1;
+
+    if (assignMode === 'merge') {
+      const selectedCombos = sectionCombos.filter((c) => mergeSelectedKeys.includes(c.key));
+      if (selectedCombos.length < 2) {
+        setError('Select at least 2 classes (same or different departments) to merge together.');
+        return;
+      }
+      for (const combo of selectedCombos) {
+        const dup = assignments.some(
+          (a) =>
+            getAssignDept(a, primaryDepartment) === combo.department &&
+            a.semester === combo.semester &&
+            a.section === combo.section &&
+            a.subject_id === subj.id
+        );
+        if (dup) {
+          setError(
+            `Subject ${subj.code || subj.name} is already assigned to ${combo.department} Sem ${combo.semester} Sec ${combo.section}.`
+          );
+          return;
+        }
+      }
+      const groupId = `MG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const autoLabel = selectedCombos
+        .map((c) => `${c.department} ${c.semester}-${c.section}`)
+        .join(' + ');
+      const groupLabel = mergeLabelInput.trim() || autoLabel;
+
+      const newItems: SubjectAssignment[] = selectedCombos.map((combo) => ({
+        department: combo.department,
+        semester: combo.semester,
+        section: combo.section,
+        subject_id: subj.id,
+        subject_code: subj.code || '',
+        subject_name: subj.name,
+        subject_type: formType,
+        weekly_hours: Number(formHours),
+        faculty_id: fac.faculty_id,
+        faculty_name: fac.name,
+        room_id: room ? room.id : null,
+        room_name: room ? room.name : '',
+        lab_duration: labDur,
+        preferences: '',
+        merge_group_id: groupId,
+        merge_group_label: groupLabel,
+      }));
+      const next = [...assignments, ...newItems];
+      setAssignments(next);
+      setMergeSelectedKeys([]);
+      setMergeLabelInput('');
+      await persistStep(step, next);
+      return;
+    }
+
+    const combo = sectionCombos.find((c) => c.key === activeAssignKey);
+    if (!combo) {
+      setError('Select a department, semester, and section.');
+      return;
+    }
+
     const dup = assignments.some(
-      (a) => a.semester === sem && a.section === sec && a.subject_id === subj.id
+      (a) =>
+        getAssignDept(a, primaryDepartment) === combo.department &&
+        a.semester === combo.semester &&
+        a.section === combo.section &&
+        a.subject_id === subj.id
     );
     if (dup) {
-      setError(`Subject ${subj.code || subj.name} is already assigned to Semester ${sem} Section ${sec}.`);
+      setError(
+        `Subject ${subj.code || subj.name} is already assigned to ${combo.department} Sem ${combo.semester} Sec ${combo.section}.`
+      );
       return;
     }
 
     const newItem: SubjectAssignment = {
-      semester: sem,
-      section: sec,
+      department: combo.department,
+      semester: combo.semester,
+      section: combo.section,
       subject_id: subj.id,
       subject_code: subj.code || '',
       subject_name: subj.name,
@@ -479,7 +789,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       faculty_name: fac.name,
       room_id: room ? room.id : null,
       room_name: room ? room.name : '',
-      lab_duration: formType === 'Lab' || formType === 'Practical' ? Number(formLabDur) : 1,
+      lab_duration: labDur,
       preferences: '',
     };
     const next = [...assignments, newItem];
@@ -488,7 +798,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   };
 
   const handleRemoveAssignment = async (idx: number) => {
-    const next = assignments.filter((_, i) => i !== idx);
+    const target = assignments[idx];
+    const mgid = target?.merge_group_id;
+    const next = mgid
+      ? assignments.filter((a) => a.merge_group_id !== mgid)
+      : assignments.filter((_, i) => i !== idx);
     setAssignments(next);
     await persistStep(step, next);
   };
@@ -587,13 +901,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       {/* Active Step Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-6">
         {step === 1 && (
-          <div className="space-y-5 max-w-xl">
+          <div className="space-y-5 max-w-2xl">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                Which department are you creating a timetable for?
+                Which departments / branches are you scheduling?
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                Select a saved department or type any custom engineering department name. All inputs are saved automatically.
+                Select one or multiple departments together so you can merge elective classes across branches (for example, CSE Sec S with ECE Sec E) and generate all timetables at once.
               </p>
             </div>
             <div>
@@ -608,33 +922,87 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Department Name *
+            <div className="space-y-3">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Add Department / Branch Name *
               </label>
-              <VoiceInput
-                type="text"
-                value={department}
-                onChangeValue={setDepartment}
-                placeholder="e.g. CSE, ECE, AI/ML, Civil, Mechanical"
-                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg"
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <VoiceInput
+                  type="text"
+                  value={customDeptInput}
+                  onChangeValue={setCustomDeptInput}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addDepartment(customDeptInput);
+                    }
+                  }}
+                  placeholder="e.g. CSE, ECE, AI/ML, Civil, Mechanical"
+                  wrapperClassName="flex-1"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => addDepartment(customDeptInput)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Branch
+                </button>
+              </div>
+
+              {selectedDepartments.length > 0 && (
+                <div className="p-3.5 bg-blue-50/60 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 rounded-xl space-y-2">
+                  <div className="text-xs font-semibold text-blue-900 dark:text-blue-200">
+                    Selected Branches ({selectedDepartments.length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedDepartments.map((dName) => (
+                      <span
+                        key={dName}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-200 text-xs font-semibold rounded-lg"
+                      >
+                        {dName}
+                        <button
+                          type="button"
+                          onClick={() => removeDepartment(dName)}
+                          aria-label={`Remove ${dName}`}
+                          className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {departments.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {departments.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => setDepartment(d.name)}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                        department.toLowerCase() === d.name.toLowerCase()
-                          ? 'bg-blue-700 dark:bg-blue-600 text-white border-blue-700 dark:border-blue-600'
-                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {d.name}
-                    </button>
-                  ))}
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Click saved departments to include or remove:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {departments.map((d) => {
+                      const active = selectedDepartments.some(
+                        (x) => x.toLowerCase() === d.name.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => toggleDepartmentSelection(d.name)}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                            active
+                              ? 'bg-blue-700 dark:bg-blue-600 text-white border-blue-700 dark:border-blue-600'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {active ? `✓ ${d.name}` : d.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -655,7 +1023,12 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setSemesterGroup(opt.id as any)}
+                  onClick={() => {
+                    const nextGroup = opt.id as 'odd' | 'even' | 'both';
+                    setSemesterGroup(nextGroup);
+                    const allowed = new Set(getSemestersForGroup(nextGroup));
+                    setSemesters((prev) => prev.filter((s) => allowed.has(s)));
+                  }}
                   className={`text-left p-5 rounded-xl border transition-colors cursor-pointer ${
                     semesterGroup === opt.id
                       ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-700 dark:border-blue-500'
@@ -674,9 +1047,14 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
         {step === 3 && (
           <div className="space-y-4">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              Select the individual semesters to generate together
-            </h2>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                Select which semester(s) to generate
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Pick any single semester (for example, only Semester 5) or multiple semesters together. Unselected semesters are not required.
+              </p>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {groupSemesters.map((sem) => {
                 const selected = semesters.includes(sem);
@@ -707,53 +1085,88 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         )}
 
         {step === 4 && (
-          <div className="space-y-5">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              Configure sections for each selected semester
-            </h2>
-            <div className="space-y-4">
-              {semesters.map((sem) => {
-                const secList = sections[String(sem)] || ['A'];
-                return (
-                  <div key={sem} className="p-4 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                      <div className="font-display font-bold text-slate-900 dark:text-slate-100">
-                        Semester {sem}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                          Number of sections:
-                        </label>
-                        <VoiceInput
-                          type="number"
-                          min={1}
-                          max={10}
-                          voiceMode="number"
-                          value={secList.length}
-                          onChangeValue={(v) => updateSectionCount(sem, v === '' ? 1 : Number(v))}
-                          wrapperClassName="w-28"
-                          className="w-full px-2.5 py-1.5 text-sm border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg font-mono-tabular"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {secList.map((secName, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5">
-                          <span className="text-xs text-slate-500 dark:text-slate-400">Sec {idx + 1}:</span>
-                          <VoiceInput
-                            type="text"
-                            voiceMode="code"
-                            value={secName}
-                            onChangeValue={(v) => updateSectionName(sem, idx, v)}
-                            wrapperClassName="w-24"
-                            className="w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg uppercase"
-                          />
-                        </div>
-                      ))}
-                    </div>
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                Configure sections for each department and semester
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Customize section names (for example, S in CSE or E in ECE) and uncheck any semester that does not apply to a specific branch.
+              </p>
+            </div>
+            <div className="space-y-5">
+              {selectedDepartments.map((dept) => (
+                <div
+                  key={dept}
+                  className="p-5 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/40 dark:bg-slate-950/40 space-y-4"
+                >
+                  <div className="font-display text-base font-bold text-blue-800 dark:text-blue-400 border-b border-slate-200 dark:border-slate-800 pb-2">
+                    Department: {dept}
                   </div>
-                );
-              })}
+                  <div className="space-y-3">
+                    {semesters.map((sem) => {
+                      const secList = sectionsByDept[dept]?.[String(sem)] || [];
+                      const included = secList.length > 0;
+                      return (
+                        <div
+                          key={`${dept}-${sem}`}
+                          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                            <label className="inline-flex items-center gap-2 font-display font-bold text-slate-900 dark:text-slate-100 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={included}
+                                onChange={() => toggleDeptSemester(dept, sem)}
+                                className="w-4 h-4 accent-blue-700"
+                              />
+                              Semester {sem}
+                            </label>
+                            {included && (
+                              <div className="flex items-center gap-2">
+                                <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                                  Number of sections:
+                                </label>
+                                <VoiceInput
+                                  type="number"
+                                  min={1}
+                                  max={10}
+                                  voiceMode="number"
+                                  value={secList.length}
+                                  onChangeValue={(v) =>
+                                    updateSectionCount(dept, sem, v === '' ? 1 : Number(v))
+                                  }
+                                  wrapperClassName="w-28"
+                                  className="w-full px-2.5 py-1.5 text-sm border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg font-mono-tabular"
+                                />
+                              </div>
+                            )}
+                          </div>
+                          {included && (
+                            <div className="flex flex-wrap gap-2">
+                              {secList.map((secName, idx) => (
+                                <div key={idx} className="flex items-center gap-1.5">
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Sec {idx + 1}:
+                                  </span>
+                                  <VoiceInput
+                                    type="text"
+                                    voiceMode="code"
+                                    value={secName}
+                                    onChangeValue={(v) => updateSectionName(dept, sem, idx, v)}
+                                    wrapperClassName="w-24"
+                                    className="w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg uppercase"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}
@@ -793,7 +1206,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     await api.createRoom({
                       name: newRoomName.trim(),
                       room_type: newRoomType,
-                      department: department || 'General',
+                      department: primaryDepartment || 'General',
                     });
                     setNewRoomName('');
                     await onRefreshCatalog();
@@ -867,10 +1280,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                  Assign Subjects, Faculty, Weekly Hours &amp; Rooms
+                  Assign Subjects, Faculty, Rooms &amp; Merged Electives
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Different lab subjects in the same section are automatically scheduled on different working days.
+                  Switch to <strong>Merge Classes</strong> to combine 2 or more classes (same or different departments) into one shared subject, faculty, room, and time slot.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -893,24 +1306,131 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               </div>
             </div>
 
-            {/* Section Selector Tabs */}
-            <div className="flex flex-wrap gap-2">
-              {sectionCombos.map((c) => (
-                <button
-                  key={c.key}
-                  type="button"
-                  onClick={() => setActiveAssignKey(c.key)}
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
-                    activeAssignKey === c.key
-                      ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
-                      : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  Sem {c.semester} · Sec {c.section} (
-                  {assignments.filter((a) => `${a.semester}-${a.section}` === c.key).length})
-                </button>
-              ))}
+            {/* Single vs Merge Mode Toggle */}
+            <div className="flex flex-wrap items-center gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start w-fit">
+              <button
+                type="button"
+                onClick={() => setAssignMode('single')}
+                className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  assignMode === 'single'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Single Class
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssignMode('merge')}
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  assignMode === 'merge'
+                    ? 'bg-violet-700 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-violet-700 dark:hover:text-violet-300'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Merge Classes (2+ Same or Cross-Dept)
+              </button>
             </div>
+
+            {assignMode === 'single' ? (
+              <div className="space-y-3">
+                {selectedDepartments.map((dept) => {
+                  const deptCombos = sectionCombos.filter((c) => c.department === dept);
+                  if (deptCombos.length === 0) return null;
+                  return (
+                    <div key={dept} className="space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {dept}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {deptCombos.map((c) => {
+                          const count = assignments.filter(
+                            (a) =>
+                              getAssignDept(a, primaryDepartment) === c.department &&
+                              a.semester === c.semester &&
+                              a.section === c.section
+                          ).length;
+                          return (
+                            <button
+                              key={c.key}
+                              type="button"
+                              onClick={() => setActiveAssignKey(c.key)}
+                              className={`px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                                activeAssignKey === c.key
+                                  ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                                  : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {c.department} · Sem {c.semester} · Sec {c.section} ({count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-4 bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 rounded-xl space-y-4">
+                <div>
+                  <div className="text-sm font-bold text-violet-900 dark:text-violet-200">
+                    Select 2 or more classes to merge into one shared elective/session
+                  </div>
+                  <div className="text-xs text-violet-800/80 dark:text-violet-300/80 mt-0.5">
+                    Linked classes share the same subject, faculty, room, and weekly timetable slot with zero false clashes and single-counted faculty workload.
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  {selectedDepartments.map((dept) => {
+                    const deptCombos = sectionCombos.filter((c) => c.department === dept);
+                    if (deptCombos.length === 0) return null;
+                    return (
+                      <div key={dept} className="space-y-1.5">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-violet-800 dark:text-violet-300">
+                          {dept}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {deptCombos.map((c) => {
+                            const checked = mergeSelectedKeys.includes(c.key);
+                            return (
+                              <label
+                                key={c.key}
+                                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                                  checked
+                                    ? 'bg-violet-700 text-white border-violet-700'
+                                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-violet-300 dark:border-violet-700/70 hover:bg-violet-100/60 dark:hover:bg-violet-900/40'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleMergeKey(c.key)}
+                                  className="w-3.5 h-3.5 accent-violet-700"
+                                />
+                                {c.department} · Sem {c.semester} · Sec {c.section}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="max-w-md">
+                  <label className="block text-xs font-semibold text-violet-900 dark:text-violet-200 mb-1">
+                    Merged Group Label (optional)
+                  </label>
+                  <VoiceInput
+                    type="text"
+                    value={mergeLabelInput}
+                    onChangeValue={setMergeLabelInput}
+                    placeholder="Auto-generated (e.g. CSE 5-S + ECE 5-E)"
+                    className="w-full px-3 py-2 text-xs border border-violet-300 dark:border-violet-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Assignment Builder Row */}
             <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
@@ -944,7 +1464,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   <option value="">-- Select Faculty --</option>
                   {facultyList.map((f) => (
                     <option key={f.faculty_id} value={f.faculty_id}>
-                      {f.name} ({f.faculty_id})
+                      {f.name} ({f.faculty_id}){f.department ? ` · ${f.department}` : ''}
                     </option>
                   ))}
                 </select>
@@ -1021,64 +1541,104 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 <button
                   type="button"
                   onClick={handleAddAssignment}
-                  className="w-full px-4 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-semibold rounded-lg cursor-pointer"
+                  className={`w-full px-4 py-2 text-white text-sm font-semibold rounded-lg cursor-pointer ${
+                    assignMode === 'merge'
+                      ? 'bg-violet-700 hover:bg-violet-800 dark:bg-violet-600 dark:hover:bg-violet-500'
+                      : 'bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500'
+                  }`}
                 >
-                  Assign
+                  {assignMode === 'merge' ? 'Assign Merged Group' : 'Assign'}
                 </button>
               </div>
             </div>
 
             {/* Assigned List */}
+            {hiddenAssignmentCount > 0 && (
+              <div className="px-4 py-2.5 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200">
+                {hiddenAssignmentCount} saved assignment(s) for unselected semester(s) or department(s) are hidden and will be ignored during validation and generation. Re-select them in Step 1 or Step 3 to include them again.
+              </div>
+            )}
             <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-left text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    <th className="py-2.5 px-3">Department</th>
                     <th className="py-2.5 px-3">Class</th>
                     <th className="py-2.5 px-3">Subject</th>
                     <th className="py-2.5 px-3">Type</th>
                     <th className="py-2.5 px-3">Faculty</th>
                     <th className="py-2.5 px-3">Room / Lab</th>
+                    <th className="py-2.5 px-3">Merged With</th>
                     <th className="py-2.5 px-3 text-right">Hrs/Wk</th>
                     <th className="py-2.5 px-3 text-right">Remove</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {assignments.length === 0 ? (
+                  {activeAssignmentsWithIndex.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="p-6 text-center text-slate-500 dark:text-slate-400 text-xs">
-                        No assignments added yet.
+                      <td colSpan={9} className="p-6 text-center text-slate-500 dark:text-slate-400 text-xs">
+                        No assignments added for the selected semester(s) yet.
                       </td>
                     </tr>
                   ) : (
-                    assignments.map((a, idx) => (
-                      <tr key={idx}>
-                        <td className="py-2.5 px-3 font-mono-tabular text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          Sem {a.semester} · {a.section}
-                        </td>
-                        <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-slate-100">
-                          {a.subject_code ? `${a.subject_code} · ${a.subject_name}` : a.subject_name}
-                        </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">{a.subject_type}</td>
-                        <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">
-                          {a.faculty_name} ({a.faculty_id})
-                        </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">
-                          {a.room_name || '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
-                          {a.weekly_hours}h
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveAssignment(idx)}
-                            className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                    activeAssignmentsWithIndex.map(({ a, idx }) => {
+                      const rowDept = getAssignDept(a, primaryDepartment);
+                      const partners = a.merge_group_id
+                        ? activeAssignments
+                            .filter((other) => other.merge_group_id === a.merge_group_id && other !== a)
+                            .map((other) => `${getAssignDept(other, primaryDepartment)} ${other.semester}-${other.section}`)
+                        : [];
+                      return (
+                        <tr
+                          key={idx}
+                          className={
+                            a.merge_group_id ? 'bg-violet-50/40 dark:bg-violet-950/20' : ''
+                          }
+                        >
+                          <td className="py-2.5 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            {rowDept || '-'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono-tabular text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Sem {a.semester} · {a.section}
+                          </td>
+                          <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-slate-100">
+                            {a.subject_code ? `${a.subject_code} · ${a.subject_name}` : a.subject_name}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">
+                            {a.subject_type}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">
+                            {a.faculty_name} ({a.faculty_id})
+                          </td>
+                          <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300">
+                            {a.room_name || '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs">
+                            {a.merge_group_id ? (
+                              <span className="inline-flex items-center gap-1 text-violet-800 dark:text-violet-300 font-semibold">
+                                <Link2 className="w-3 h-3 shrink-0" />
+                                {partners.join(', ') || a.merge_group_label || 'Merged'}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                            {a.weekly_hours}h
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveAssignment(idx)}
+                              title={a.merge_group_id ? 'Remove entire merged group' : 'Remove assignment'}
+                              className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1096,7 +1656,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             </p>
             <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
               {facultyList
-                .filter((f) => assignments.some((a) => a.faculty_id === f.faculty_id))
+                .filter((f) => activeAssignments.some((a) => a.faculty_id === f.faculty_id))
                 .map((f) => (
                   <div key={f.faculty_id} className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
@@ -1271,21 +1831,35 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
               {[
                 {
-                  title: 'Department & College',
+                  title: 'Departments & College',
                   stepTarget: 1,
-                  body: `${collegeName || 'College Timetable'} · Department: ${department}`,
+                  body: `${collegeName || 'College Timetable'} · Branches: ${selectedDepartments.join(', ')}`,
                 },
                 {
                   title: 'Semesters & Sections',
                   stepTarget: 4,
-                  body: semesters
-                    .map((s) => `Sem ${s}: ${(sections[String(s)] || []).join(', ')}`)
+                  body: selectedDepartments
+                    .map((dept) => {
+                      const deptMap = sectionsByDept[dept] || {};
+                      const semParts = semesters
+                        .filter((s) => (deptMap[String(s)] || []).length > 0)
+                        .map((s) => `Sem ${s}: ${(deptMap[String(s)] || []).join(', ')}`);
+                      return `${dept} (${semParts.join('; ') || 'none'})`;
+                    })
                     .join(' | '),
                 },
                 {
-                  title: 'Subject Assignments',
+                  title: 'Subject & Merged Assignments',
                   stepTarget: 7,
-                  body: `${assignments.length} total assignments (${assignments.reduce((sum, a) => sum + a.weekly_hours, 0)} weekly teaching hours)`,
+                  body: (() => {
+                    const mergeGroupIds = new Set(
+                      activeAssignments.map((a) => a.merge_group_id).filter(Boolean)
+                    );
+                    const totalHrs = activeAssignments.reduce((sum, a) => sum + a.weekly_hours, 0);
+                    return `${activeAssignments.length} assignments (${totalHrs} class-hrs/wk)${
+                      mergeGroupIds.size > 0 ? ` · ${mergeGroupIds.size} merged elective group(s)` : ''
+                    }`;
+                  })(),
                 },
                 {
                   title: 'Working Days & Breaks',
@@ -1311,6 +1885,37 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 </div>
               ))}
             </div>
+
+            {(() => {
+              const groups = new Map<string, { label: string; subject: string; faculty: string; room: string; hours: number }>();
+              for (const a of activeAssignments) {
+                if (a.merge_group_id && !groups.has(a.merge_group_id)) {
+                  groups.set(a.merge_group_id, {
+                    label: a.merge_group_label || a.merge_group_id,
+                    subject: a.subject_code ? `${a.subject_code} · ${a.subject_name}` : a.subject_name,
+                    faculty: a.faculty_name,
+                    room: a.room_name || 'Any',
+                    hours: a.weekly_hours,
+                  });
+                }
+              }
+              if (groups.size === 0) return null;
+              return (
+                <div className="p-4 bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 rounded-xl space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-violet-900 dark:text-violet-200">
+                    <Link2 className="w-4 h-4" />
+                    Merged / Combined Classes ({groups.size})
+                  </div>
+                  <div className="space-y-1.5">
+                    {Array.from(groups.values()).map((g, i) => (
+                      <div key={i} className="text-xs text-violet-900 dark:text-violet-200">
+                        <strong>{g.label}</strong>: {g.subject} · {g.faculty} · {g.room} ({g.hours}h/wk)
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {setup.entries.length > 0 && !setup.sample_outdated && (
               <div className="p-4 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-3">
@@ -1368,7 +1973,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
       {showAddFaculty && (
         <FacultyFormModal
-          defaultDepartment={department}
+          defaultDepartment={primaryDepartment}
           onClose={() => setShowAddFaculty(false)}
           onSaved={async (fac) => {
             setShowAddFaculty(false);
@@ -1380,7 +1985,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
       {showAddSubject && (
         <SubjectFormModal
-          defaultDepartment={department}
+          defaultDepartment={primaryDepartment}
           defaultSemester={semesters[0] || 3}
           onClose={() => setShowAddSubject(false)}
           onSaved={async (subj) => {
@@ -1397,7 +2002,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       {editingAvailFaculty && (
         <FacultyFormModal
           initial={editingAvailFaculty}
-          defaultDepartment={department}
+          defaultDepartment={primaryDepartment}
           onClose={() => setEditingAvailFaculty(null)}
           onSaved={async () => {
             setEditingAvailFaculty(null);

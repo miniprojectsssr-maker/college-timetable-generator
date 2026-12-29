@@ -3,8 +3,10 @@
 import os
 import tempfile
 import unittest
-import zipfile
 import io
+import re
+import zipfile
+import zlib
 
 from backend.database import Database
 from backend.exporter import generate_excel_bytes, generate_pdf_bytes
@@ -512,6 +514,265 @@ class TimetableSystemTests(unittest.TestCase):
             ],
         })
         self.assertFalse(updated["sample_outdated"])
+
+    # ---------------- MULTI-DEPARTMENT & MERGED ELECTIVES ----------------
+    def test_16_multi_dept_same_section_names_do_not_collide(self):
+        d = self._seed_base_entities()
+        s_ece = self.db.create_subject({"code": "EC501", "name": "DSP", "department": "ECE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 3})
+        setup = self.db.save_setup_progress({
+            "college_name": "Multi-Dept Engineering College",
+            "department": "CSE, ECE",
+            "departments": ["CSE", "ECE"],
+            "semesters": [5],
+            "sections": {"5": ["A"]},
+            "sections_by_dept": {"CSE": {"5": ["A"]}, "ECE": {"5": ["A"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 1, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+                {"department": "ECE", "semester": 5, "section": "A", "subject_id": s_ece["id"], "weekly_hours": 1, "faculty_id": "FAC02", "room_id": d["r2"]["id"]},
+            ],
+        })
+        # Put both CSE 5-A and ECE 5-A at the exact same time with different faculty/rooms -> MUST be valid!
+        entries = [
+            {"department": "CSE", "semester": 5, "section": "A", "day": "Monday", "period_index": 0, "subject_id": d["s_dsa"]["id"], "subject_code": "CS301", "subject_name": "DSA", "subject_type": "Theory", "faculty_id": "FAC01", "faculty_name": "Prof. Asha", "room_id": d["r1"]["id"], "room_name": "LH-101", "is_lab": False},
+            {"department": "ECE", "semester": 5, "section": "A", "day": "Monday", "period_index": 0, "subject_id": s_ece["id"], "subject_code": "EC501", "subject_name": "DSP", "subject_type": "Theory", "faculty_id": "FAC02", "faculty_name": "Prof. Kiran", "room_id": d["r2"]["id"], "room_name": "LH-102", "is_lab": False},
+        ]
+        fac_map, subj_map, room_map = self.service._maps()
+        val = validate_timetable(setup, entries, fac_map, subj_map, room_map)
+        self.assertTrue(val["valid"], f"Expected cross-dept same section names valid, got: {val['errors']}")
+
+    def test_17_cross_dept_merged_elective_schedules_together_and_single_counts_workload(self):
+        d = self._seed_base_entities()
+        s_oe = self.db.create_subject({"code": "OE501", "name": "Cloud Elective", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 3})
+        setup = self.db.save_setup_progress({
+            "college_name": "Multi-Dept College",
+            "department": "CSE, ECE",
+            "departments": ["CSE", "ECE"],
+            "semesters": [5],
+            "sections": {"5": ["S", "E"]},
+            "sections_by_dept": {"CSE": {"5": ["S"]}, "ECE": {"5": ["E"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": s_oe["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-OE1", "merge_group_label": "CSE 5-S + ECE 5-E"},
+                {"department": "ECE", "semester": 5, "section": "E", "subject_id": s_oe["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-OE1", "merge_group_label": "CSE 5-S + ECE 5-E"},
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": d["s_dsa"]["id"], "weekly_hours": 2, "faculty_id": "FAC02", "room_id": d["r2"]["id"]},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+
+        entries = gen["setup"]["entries"]
+        cse_oe = sorted((e["day"], e["period_index"]) for e in entries if e["department"] == "CSE" and e["section"] == "S" and e["merge_group_id"] == "MG-OE1")
+        ece_oe = sorted((e["day"], e["period_index"]) for e in entries if e["department"] == "ECE" and e["section"] == "E" and e["merge_group_id"] == "MG-OE1")
+        self.assertEqual(len(cse_oe), 3)
+        self.assertEqual(cse_oe, ece_oe)
+
+        # Verify partner metadata
+        cse_sample = next(e for e in entries if e["department"] == "CSE" and e["merge_group_id"] == "MG-OE1")
+        self.assertTrue(cse_sample["is_merged"])
+        self.assertTrue(any("ECE" in p and "E" in p for p in cse_sample["merged_with"]))
+
+        # Faculty FAC01 workload must be counted ONCE (3h, NOT 6h)
+        wl_fac1 = next(w for w in gen["validation"]["workload_report"] if w["faculty_id"] == "FAC01")
+        self.assertEqual(wl_fac1["total_weekly_hours"], 3)
+
+    def test_18_same_dept_merged_elective_schedules_together(self):
+        d = self._seed_base_entities()
+        s_oe = self.db.create_subject({"code": "CS509", "name": "AI Elective", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 2})
+        setup = self.db.save_setup_progress({
+            "department": "CSE",
+            "departments": ["CSE"],
+            "semesters": [5],
+            "sections": {"5": ["A", "B"]},
+            "sections_by_dept": {"CSE": {"5": ["A", "B"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": s_oe["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-SAME1", "merge_group_label": "CSE 5-A + CSE 5-B"},
+                {"department": "CSE", "semester": 5, "section": "B", "subject_id": s_oe["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-SAME1", "merge_group_label": "CSE 5-A + CSE 5-B"},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+        a_slots = sorted((e["day"], e["period_index"]) for e in gen["setup"]["entries"] if e["section"] == "A")
+        b_slots = sorted((e["day"], e["period_index"]) for e in gen["setup"]["entries"] if e["section"] == "B")
+        self.assertEqual(a_slots, b_slots)
+        wl_fac1 = next(w for w in gen["validation"]["workload_report"] if w["faculty_id"] == "FAC01")
+        self.assertEqual(wl_fac1["total_weekly_hours"], 2)
+
+    def test_19_merged_lab_respects_separate_lab_days_across_all_sections(self):
+        d = self._seed_base_entities()
+        # Constrain FAC02 (CSE 5-S own lab) to Monday ONLY.
+        # Merged lab (CSE 5-S + ECE 5-E) must therefore NOT be placed on Monday!
+        self.db.update_faculty("FAC02", {"available_days": ["Monday"]})
+        setup = self.db.save_setup_progress({
+            "department": "CSE, ECE",
+            "departments": ["CSE", "ECE"],
+            "semesters": [5],
+            "sections": {"5": ["S", "E"]},
+            "sections_by_dept": {"CSE": {"5": ["S"]}, "ECE": {"5": ["E"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": d["s_web_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC02", "room_id": d["lab2"]["id"], "lab_duration": 2},
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": d["s_dsa_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["lab1"]["id"], "lab_duration": 2, "merge_group_id": "MG-LAB1", "merge_group_label": "CSE 5-S + ECE 5-E Lab"},
+                {"department": "ECE", "semester": 5, "section": "E", "subject_id": d["s_dsa_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["lab1"]["id"], "lab_duration": 2, "merge_group_id": "MG-LAB1", "merge_group_label": "CSE 5-S + ECE 5-E Lab"},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+        merged_lab_days = {e["day"] for e in gen["setup"]["entries"] if e["merge_group_id"] == "MG-LAB1"}
+        self.assertEqual(len(merged_lab_days), 1)
+        self.assertNotIn("Monday", merged_lab_days)
+
+    def test_20_manual_edit_moves_merged_group_in_lockstep_and_detects_mismatch(self):
+        d = self._seed_base_entities()
+        s_oe = self.db.create_subject({"code": "OE502", "name": "IoT Elective", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 1})
+        setup = self.db.save_setup_progress({
+            "department": "CSE, ECE",
+            "departments": ["CSE", "ECE"],
+            "semesters": [5],
+            "sections": {"5": ["S", "E"]},
+            "sections_by_dept": {"CSE": {"5": ["S"]}, "ECE": {"5": ["E"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": s_oe["id"], "weekly_hours": 1, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-LOCK", "merge_group_label": "CSE 5-S + ECE 5-E"},
+                {"department": "ECE", "semester": 5, "section": "E", "subject_id": s_oe["id"], "weekly_hours": 1, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-LOCK", "merge_group_label": "CSE 5-S + ECE 5-E"},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"])
+        cse_entry = next(e for e in gen["setup"]["entries"] if e["department"] == "CSE")
+        target_day = "Friday" if cse_entry["day"] != "Friday" else "Thursday"
+        target_p = 5 if cse_entry["period_index"] != 5 else 4
+
+        st, edit_res = self.service.edit_entry(setup["id"], {
+            "department": "CSE",
+            "semester": 5,
+            "section": "S",
+            "old_day": cse_entry["day"],
+            "old_period_index": cse_entry["period_index"],
+            "new_day": target_day,
+            "new_period_index": target_p,
+        })
+        self.assertEqual(st, 200, edit_res)
+        for e in edit_res["setup"]["entries"]:
+            self.assertEqual(e["day"], target_day)
+            self.assertEqual(e["period_index"], target_p)
+            self.assertTrue(e["is_manual_edit"])
+
+        # Deliberately split merged entries -> validator must emit MERGED_GROUP_MISMATCH
+        split_entries = [dict(e) for e in edit_res["setup"]["entries"]]
+        for e in split_entries:
+            if e["department"] == "ECE":
+                e["day"] = "Monday"
+                e["period_index"] = 0
+        fac_map, subj_map, room_map = self.service._maps()
+        bad_val = validate_timetable(setup, split_entries, fac_map, subj_map, room_map)
+        self.assertFalse(bad_val["valid"])
+        self.assertIn("MERGED_GROUP_MISMATCH", [er["error_code"] for er in bad_val["errors"]])
+
+    def test_21_exports_show_dash_not_free_and_include_multi_dept_sheets(self):
+        d = self._seed_base_entities()
+        s_oe = self.db.create_subject({"code": "OE503", "name": "Cyber Security", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 2})
+        setup = self.db.save_setup_progress({
+            "college_name": "Export Check College",
+            "department": "CSE, ECE",
+            "departments": ["CSE", "ECE"],
+            "semesters": [5],
+            "sections": {"5": ["S", "E"]},
+            "sections_by_dept": {"CSE": {"5": ["S"]}, "ECE": {"5": ["E"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "S", "subject_id": s_oe["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-EXP", "merge_group_label": "CSE 5-S + ECE 5-E"},
+                {"department": "ECE", "semester": 5, "section": "E", "subject_id": s_oe["id"], "weekly_hours": 2, "faculty_id": "FAC01", "room_id": d["r1"]["id"], "merge_group_id": "MG-EXP", "merge_group_label": "CSE 5-S + ECE 5-E"},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"])
+        entries = gen["setup"]["entries"]
+        workload = gen["validation"]["workload_report"]
+
+        pdf_bytes = generate_pdf_bytes(gen["setup"], entries, workload, is_sample=False)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4"))
+        chunks = re.findall(rb"stream\n(.*?)\nendstream", pdf_bytes, flags=re.S)
+        pdf_decoded = "\n".join(zlib.decompress(c).decode("latin-1", errors="ignore") for c in chunks)
+        self.assertIn("(-) Tj", pdf_decoded)
+        self.assertNotIn("(Free)", pdf_decoded)
+        self.assertIn("CSE", pdf_decoded)
+        self.assertIn("ECE", pdf_decoded)
+
+        xlsx_bytes = generate_excel_bytes(gen["setup"], entries, workload, is_sample=False)
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+            wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+            self.assertIn("CSE", wb_xml)
+            self.assertIn("ECE", wb_xml)
+            sheet_xmls = [zf.read(n).decode("utf-8") for n in zf.namelist() if n.startswith("xl/worksheets/sheet")]
+            combined_sheets = "\n".join(sheet_xmls)
+            self.assertNotIn(">Free<", combined_sheets)
+            self.assertIn(">−<", combined_sheets) if ">−<" in combined_sheets else self.assertIn(">–<", combined_sheets) if ">–<" in combined_sheets else self.assertIn("> - <", combined_sheets) if "> - <" in combined_sheets else self.assertIn(">-<", combined_sheets)
+            self.assertIn("MERGED", combined_sheets)
+
+    def test_22_single_semester_only_ignores_stale_unselected_semesters(self):
+        d = self._seed_base_entities()
+        # Simulate user choosing Odd Semesters, previously having Sem 1 & Sem 3 configured
+        # in sections_by_dept and stale assignments, then selecting ONLY Semester 5.
+        setup = self.db.save_setup_progress({
+            "college_name": "Single Sem Check College",
+            "department": "CSE",
+            "departments": ["CSE"],
+            "semester_group": "odd",
+            "semesters": [5],
+            "sections": {"5": ["A"]},
+            "sections_by_dept": {"CSE": {"1": ["A"], "3": ["A"], "5": ["A"]}},
+            "assignments": [
+                # Stale Sem 1 & Sem 3 assignments that should be ignored (not error or generate)
+                {"department": "CSE", "semester": 1, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 30, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+                {"department": "CSE", "semester": 3, "section": "A", "subject_id": d["s_dbms"]["id"], "weekly_hours": 30, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+                # Active Sem 5 assignment
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+            ],
+        })
+        val = self.service.validate_setup_inputs(setup["id"])
+        self.assertTrue(val["valid"], val["errors"])
+
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+        entries = gen["setup"]["entries"]
+        self.assertEqual(len(entries), 3)
+        self.assertEqual({int(e["semester"]) for e in entries}, {5})
+
+        # Exports should include Semester 5 ONLY (no stale Sem 1 or Sem 3 pages/sheets)
+        workload = gen["validation"]["workload_report"]
+        pdf_bytes = generate_pdf_bytes(gen["setup"], entries, workload, is_sample=False)
+        chunks = re.findall(rb"stream\n(.*?)\nendstream", pdf_bytes, flags=re.S)
+        pdf_decoded = "\n".join(zlib.decompress(c).decode("latin-1", errors="ignore") for c in chunks)
+        self.assertIn("Semester 5", pdf_decoded)
+        self.assertNotIn("Semester 1", pdf_decoded)
+        self.assertNotIn("Semester 3", pdf_decoded)
+
+        xlsx_bytes = generate_excel_bytes(gen["setup"], entries, workload, is_sample=False)
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+            wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+            self.assertIn("Sem 5 Sec A", wb_xml)
+            self.assertNotIn("Sem 1", wb_xml)
+            self.assertNotIn("Sem 3", wb_xml)
+
+        # If ONLY stale Sem 1/3 assignments exist and active Sem 5 has none, validate_inputs must report missing assignments
+        setup_empty_s5 = self.db.save_setup_progress({
+            "department": "CSE",
+            "departments": ["CSE"],
+            "semester_group": "odd",
+            "semesters": [5],
+            "sections": {"5": ["A"]},
+            "sections_by_dept": {"CSE": {"1": ["A"], "3": ["A"], "5": ["A"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 1, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+            ],
+        })
+        val_empty = self.service.validate_setup_inputs(setup_empty_s5["id"])
+        self.assertFalse(val_empty["valid"])
+        error_codes = {er["error_code"] for er in val_empty["errors"]}
+        self.assertIn("EMPTY_SECTION_ASSIGNMENTS", error_codes)
+        for er in val_empty["errors"]:
+            self.assertNotIn("Sem 1", er["message"])
+            self.assertNotIn("Sem 3", er["message"])
 
 
 if __name__ == "__main__":

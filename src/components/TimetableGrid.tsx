@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { ALL_WEEK_DAYS, TIMETABLE_COLUMNS, type TimetableEntry } from '../types';
 
 interface SectionGridProps {
+  department?: string;
   semester: number;
   section: string;
   entries: TimetableEntry[];
@@ -17,6 +18,7 @@ interface SectionGridProps {
 }
 
 export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
+  department,
   semester,
   section,
   entries,
@@ -31,7 +33,8 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
   const byDayPeriod: Record<string, Record<number, TimetableEntry[]>> = {};
   for (const d of ALL_WEEK_DAYS) byDayPeriod[d] = {};
   for (const e of entries) {
-    if (e.semester === semester && e.section === section && byDayPeriod[e.day]) {
+    const deptMatch = !department || !e.department || e.department === department;
+    if (deptMatch && e.semester === semester && e.section === section && byDayPeriod[e.day]) {
       if (!byDayPeriod[e.day][e.period_index]) byDayPeriod[e.day][e.period_index] = [];
       byDayPeriod[e.day][e.period_index].push(e);
     }
@@ -39,7 +42,7 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
 
   return (
     <motion.div
-      key={`sec-${semester}-${section}-${animateKey}`}
+      key={`sec-${department || 'default'}-${semester}-${section}-${animateKey}`}
       initial={animateKey > 0 ? { opacity: 0, y: 22, scale: 0.98 } : false}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ duration: 0.48, delay: animateDelay, ease: [0.22, 1, 0.36, 1] }}
@@ -47,9 +50,9 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
         animateKey > 0 ? 'ring-2 ring-blue-500/20 dark:ring-blue-400/25 shadow-md' : ''
       }`}
     >
-      <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
+      <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
         <div className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-          Semester {semester} · Section {section}
+          {department ? `${department} · ` : ''}Semester {semester} · Section {section}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
           Days Vertical · Time Horizontal · 6 Teaching Periods/Day
@@ -118,9 +121,9 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
                   cells.push(
                     <td
                       key={`${day}-${col.key}`}
-                      className="p-2 text-center border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500"
+                      className="p-2 text-center border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 font-semibold"
                     >
-                      Free
+                      -
                     </td>
                   );
                   cIdx += 1;
@@ -147,12 +150,16 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
 
                 const hasCode = Boolean(ent.subject_code && ent.subject_code.trim());
 
+                const isMerged = Boolean(ent.is_merged || ent.merge_group_id);
+
                 cells.push(
                   <td
                     key={`${day}-${col.key}`}
                     colSpan={colSpan}
                     className={`p-2 border border-slate-200 dark:border-slate-800 align-top transition-colors ${
-                      ent.is_lab
+                      isMerged
+                        ? 'bg-violet-50/80 dark:bg-violet-950/40'
+                        : ent.is_lab
                         ? 'bg-blue-50/70 dark:bg-blue-950/40'
                         : 'bg-white dark:bg-slate-900'
                     } ${isHighlighted ? 'ring-2 ring-inset ring-red-500 bg-red-50 dark:bg-red-950/50' : ''}`}
@@ -173,6 +180,11 @@ export const SectionTimetableGrid: React.FC<SectionGridProps> = ({
                           {ent.faculty_name}
                           {ent.room_name ? ` · ${ent.room_name}` : ''}
                         </div>
+                        {isMerged && (
+                          <div className="text-[10px] font-semibold text-violet-800 dark:text-violet-300 leading-tight pt-0.5">
+                            MERGED{ent.merged_with && ent.merged_with.length > 0 ? ` w/ ${ent.merged_with.join(', ')}` : ''}
+                          </div>
+                        )}
                       </div>
                       {editable && onEditEntry && (
                         <button
@@ -242,6 +254,15 @@ export const FacultyTimetableGrid: React.FC<FacultyGridProps> = ({
     }
   }
 
+  const facEntries = entries.filter((e) => e.faculty_id === facultyId);
+  const uniqueTeachingSlots = new Set<string>();
+  for (const e of facEntries) {
+    const key = e.merge_group_id
+      ? `${e.day}|${e.period_index}|MG:${e.merge_group_id}`
+      : `${e.day}|${e.period_index}|${e.department || ''}|${e.semester}|${e.section}|${e.subject_id}`;
+    uniqueTeachingSlots.add(key);
+  }
+
   return (
     <motion.div
       key={`fac-${facultyId}-${animateKey}`}
@@ -258,7 +279,7 @@ export const FacultyTimetableGrid: React.FC<FacultyGridProps> = ({
           <span className="font-mono-tabular text-xs text-slate-500 dark:text-slate-400">· {facultyId}</span>
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-          Total Weekly Hours: {entries.filter((e) => e.faculty_id === facultyId).length}h
+          Total Weekly Hours: {uniqueTeachingSlots.size}h
         </div>
       </div>
 
@@ -316,27 +337,38 @@ export const FacultyTimetableGrid: React.FC<FacultyGridProps> = ({
                   cells.push(
                     <td
                       key={`${day}-${col.key}`}
-                      className="p-2 text-center border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500"
+                      className="p-2 text-center border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 font-semibold"
                     >
-                      Free
+                      -
                     </td>
                   );
                   cIdx += 1;
                   continue;
                 }
                 const ent = list[0];
+                const isMerged = list.length > 1 || Boolean(ent.is_merged || ent.merge_group_id);
+                const combinedLabel = Array.from(
+                  new Set(
+                    list.map((x) =>
+                      `${x.department ? `${x.department} ` : ''}${x.semester}-${x.section}`
+                    )
+                  )
+                ).join(' + ');
+
                 let colSpan = 1;
                 if (ent.is_lab && cIdx + 1 < TIMETABLE_COLUMNS.length) {
                   const nxtCol = TIMETABLE_COLUMNS[cIdx + 1];
                   if (nxtCol.type === 'teaching' && nxtCol.period_index !== null) {
                     const nxt = byDayPeriod[day]?.[nxtCol.period_index] || [];
-                    if (
-                      nxt.length > 0 &&
-                      nxt[0].subject_id === ent.subject_id &&
-                      nxt[0].semester === ent.semester &&
-                      nxt[0].section === ent.section
-                    ) {
-                      colSpan = 2;
+                    if (nxt.length > 0 && nxt[0].subject_id === ent.subject_id) {
+                      const sameGroup = ent.merge_group_id
+                        ? nxt[0].merge_group_id === ent.merge_group_id
+                        : (nxt[0].department || '') === (ent.department || '') &&
+                          nxt[0].semester === ent.semester &&
+                          nxt[0].section === ent.section;
+                      if (sameGroup) {
+                        colSpan = 2;
+                      }
                     }
                   }
                 }
@@ -345,18 +377,27 @@ export const FacultyTimetableGrid: React.FC<FacultyGridProps> = ({
                     key={`${day}-${col.key}`}
                     colSpan={colSpan}
                     className={`p-2 border border-slate-200 dark:border-slate-800 align-top ${
-                      ent.is_lab
+                      isMerged
+                        ? 'bg-violet-50/80 dark:bg-violet-950/40'
+                        : ent.is_lab
                         ? 'bg-blue-50/70 dark:bg-blue-950/40'
                         : 'bg-white dark:bg-slate-900'
                     }`}
                   >
                     <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
-                      Sem {ent.semester} · Sec {ent.section}
+                      {combinedLabel}
                     </div>
                     <div className="font-medium text-slate-800 dark:text-slate-200">
                       {ent.subject_code || ent.subject_name} {ent.is_lab ? '(LAB)' : ''}
                     </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400">{ent.room_name || 'Room'}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {ent.room_name || 'Room'}
+                    </div>
+                    {isMerged && (
+                      <div className="text-[10px] font-semibold text-violet-800 dark:text-violet-300 pt-0.5">
+                        MERGED
+                      </div>
+                    )}
                   </td>
                 );
                 cIdx += colSpan;

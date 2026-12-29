@@ -510,18 +510,27 @@ class Database:
         existing = self._setups.get(setup_id)
 
         college_name = (data.get("college_name") if "college_name" in data else (existing["college_name"] if existing else "")).strip()
-        department = (data.get("department") if "department" in data else (existing["department"] if existing else "")).strip()
+        raw_depts = data.get("departments") if "departments" in data else (existing.get("departments") if existing else None)
+        if isinstance(raw_depts, list) and len(raw_depts) > 0:
+            departments = [str(d).strip() for d in raw_depts if str(d).strip()]
+        else:
+            single_d = (data.get("department") if "department" in data else (existing["department"] if existing else "")).strip()
+            departments = [single_d] if single_d else []
+        department = (data.get("department") if "department" in data else ", ".join(departments)).strip() or ", ".join(departments)
         semester_group = data.get("semester_group") if "semester_group" in data else (existing["semester_group"] if existing else "odd")
         semesters = [int(s) for s in (data.get("semesters") if "semesters" in data else (existing["semesters"] if existing else []))]
         sections = copy.deepcopy(data.get("sections") if "sections" in data else (existing["sections"] if existing else {}))
+        sections_by_dept = copy.deepcopy(
+            data.get("sections_by_dept") if "sections_by_dept" in data else (existing.get("sections_by_dept", {}) if existing else {})
+        )
         working_days = list(data.get("working_days") if "working_days" in data else (existing["working_days"] if existing else list(DEFAULT_WORKING_DAYS)))
         saturday_enabled = bool(data.get("saturday_enabled")) if "saturday_enabled" in data else (bool(existing["saturday_enabled"]) if existing else False)
         saturday_periods = [int(p) for p in (data.get("saturday_periods") if "saturday_periods" in data else (existing["saturday_periods"] if existing else [0, 1, 2, 3]))]
         prefer_relaxation = bool(data.get("prefer_relaxation")) if "prefer_relaxation" in data else (bool(existing["prefer_relaxation"]) if existing else True)
         current_step = int(data.get("current_step") if "current_step" in data else (existing["current_step"] if existing else 1))
 
-        if department:
-            self._upsert_department_mem(department)
+        for d_name in departments:
+            self._upsert_department_mem(d_name)
 
         mark_outdated = bool(data.get("mark_outdated", False))
         status = data.get("status") or (existing["status"] if existing else "draft")
@@ -531,9 +540,16 @@ class Database:
         if existing and not mark_outdated and len(existing["entries"]) > 0:
             assignments_changed = False
             if "assignments" in data and data["assignments"] is not None:
+                default_dept = departments[0] if departments else ""
+                existing_default_dept = (
+                    (existing.get("departments") or [existing["department"]])[0]
+                    if (existing.get("departments") or existing.get("department"))
+                    else ""
+                )
                 existing_norm = sorted(
                     [
                         (
+                            str(a.get("department") or existing_default_dept).strip(),
                             int(a["semester"]),
                             str(a["section"]).strip(),
                             int(a["subject_id"]),
@@ -541,14 +557,16 @@ class Database:
                             str(a["faculty_id"]),
                             int(a["room_id"]) if a.get("room_id") else None,
                             int(a.get("lab_duration") or 1),
+                            str(a.get("merge_group_id") or "").strip(),
                         )
                         for a in existing["assignments"]
                     ],
-                    key=lambda x: (x[0], x[1], x[2]),
+                    key=lambda x: (x[0], x[1], x[2], x[3]),
                 )
                 incoming_norm = sorted(
                     [
                         (
+                            str(a.get("department") or default_dept).strip(),
                             int(a["semester"]),
                             str(a["section"]).strip(),
                             int(a["subject_id"]),
@@ -556,17 +574,20 @@ class Database:
                             str(a["faculty_id"]),
                             int(a["room_id"]) if a.get("room_id") else None,
                             int(a.get("lab_duration") or (2 if a.get("subject_type") in ("Lab", "Practical") else 1)),
+                            str(a.get("merge_group_id") or "").strip(),
                         )
                         for a in data["assignments"]
                     ],
-                    key=lambda x: (x[0], x[1], x[2]),
+                    key=lambda x: (x[0], x[1], x[2], x[3]),
                 )
                 assignments_changed = existing_norm != incoming_norm
 
             inputs_changed = (
                 department != existing["department"]
+                or departments != existing.get("departments", [existing["department"]] if existing["department"] else [])
                 or sorted(semesters) != sorted(existing["semesters"])
                 or sections != existing["sections"]
+                or sections_by_dept != existing.get("sections_by_dept", {})
                 or working_days != existing["working_days"]
                 or saturday_enabled != existing["saturday_enabled"]
                 or sorted(saturday_periods) != sorted(existing["saturday_periods"])
@@ -595,6 +616,7 @@ class Database:
                 lab_dur = int(a.get("lab_duration") or (2 if subj_type in ("Lab", "Practical") else 1))
                 assignments.append({
                     "setup_id": setup_id,
+                    "department": str(a.get("department") or (departments[0] if departments else "")).strip(),
                     "semester": int(a["semester"]),
                     "section": str(a["section"]).strip(),
                     "subject_id": int(a["subject_id"]),
@@ -608,15 +630,19 @@ class Database:
                     "room_name": room_name,
                     "lab_duration": lab_dur,
                     "preferences": (a.get("preferences") or "").strip(),
+                    "merge_group_id": str(a.get("merge_group_id") or "").strip(),
+                    "merge_group_label": str(a.get("merge_group_label") or "").strip(),
                 })
 
         rec = {
             "id": setup_id,
             "college_name": college_name,
             "department": department,
+            "departments": departments,
             "semester_group": semester_group,
             "semesters": semesters,
             "sections": sections,
+            "sections_by_dept": sections_by_dept,
             "working_days": working_days,
             "saturday_enabled": saturday_enabled,
             "saturday_periods": saturday_periods,
@@ -644,10 +670,12 @@ class Database:
         s = self._setups[setup_id]
         s["entries"] = [
             {
+                "department": str(e.get("department") or "").strip(),
                 "semester": int(e["semester"]),
                 "section": str(e["section"]),
                 "day": str(e["day"]),
                 "period_index": int(e["period_index"]),
+                "slot_label": str(e.get("slot_label") or ""),
                 "subject_id": int(e["subject_id"]),
                 "subject_code": str(e["subject_code"]),
                 "subject_name": str(e["subject_name"]),
@@ -660,6 +688,10 @@ class Database:
                 "lab_session_id": str(e.get("lab_session_id") or ""),
                 "duration": int(e.get("duration") or 1),
                 "is_manual_edit": bool(e.get("is_manual_edit")),
+                "is_merged": bool(e.get("is_merged")),
+                "merge_group_id": str(e.get("merge_group_id") or ""),
+                "merge_group_label": str(e.get("merge_group_label") or ""),
+                "merged_with": list(e.get("merged_with") or []),
             }
             for e in entries
         ]
@@ -678,6 +710,7 @@ class Database:
         s["manual_edits"] = [
             {
                 "setup_id": setup_id,
+                "department": str(e.get("department") or "").strip(),
                 "semester": int(e["semester"]),
                 "section": str(e["section"]),
                 "day": str(e["day"]),
@@ -686,6 +719,7 @@ class Database:
                 "faculty_id": str(e["faculty_id"]),
                 "room_id": int(e["room_id"]) if e.get("room_id") else None,
                 "lab_session_id": str(e.get("lab_session_id") or ""),
+                "merge_group_id": str(e.get("merge_group_id") or ""),
                 "edited_at": now,
             }
             for e in entries

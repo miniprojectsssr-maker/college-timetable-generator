@@ -20,10 +20,164 @@ from backend.database import Database
 from backend.exporter import generate_excel_bytes, generate_pdf_bytes
 from backend.timetable_generator import generate_timetable, timetable_signature
 from backend.validator import (
+    get_item_department,
     suggest_alternatives_for_entry,
     validate_inputs,
     validate_timetable,
 )
+
+
+def _apply_manual_edit_entries(
+    setup: Dict[str, Any],
+    entries: List[Dict[str, Any]],
+    edit_req: Dict[str, Any],
+    fac_map: Dict[str, Dict[str, Any]],
+    subj_map: Dict[int, Dict[str, Any]],
+    room_map: Dict[int, Dict[str, Any]],
+) -> Tuple[int, Dict[str, Any]]:
+    req_dept = str(edit_req.get("department") or "").strip()
+    sem = int(edit_req["semester"])
+    sec = str(edit_req["section"]).strip()
+    old_day = str(edit_req["old_day"])
+    old_p = int(edit_req["old_period_index"])
+    new_day = str(edit_req.get("new_day") or old_day)
+    new_p = int(edit_req.get("new_period_index") if edit_req.get("new_period_index") is not None else old_p)
+
+    target_idx = next(
+        (
+            i
+            for i, e in enumerate(entries)
+            if (not req_dept or get_item_department(e, setup) == req_dept)
+            and int(e["semester"]) == sem
+            and str(e["section"]).strip() == sec
+            and e["day"] == old_day
+            and int(e["period_index"]) == old_p
+        ),
+        None,
+    )
+    if target_idx is None:
+        return 404, {"error": "Target timetable entry not found."}
+
+    target = entries[target_idx]
+    target_dept = get_item_department(target, setup)
+    mg_id = str(target.get("merge_group_id") or "").strip()
+    new_fac_id = str(edit_req.get("new_faculty_id") or target["faculty_id"])
+    new_room_id = int(edit_req["new_room_id"]) if edit_req.get("new_room_id") else target.get("room_id")
+
+    if new_fac_id not in fac_map:
+        return 400, {"error": f"Faculty '{new_fac_id}' does not exist."}
+    if new_room_id is not None and int(new_room_id) not in room_map:
+        return 400, {"error": f"Room ID '{new_room_id}' does not exist."}
+
+    new_fac_name = fac_map[new_fac_id]["name"]
+    new_room_name = room_map[int(new_room_id)]["name"] if new_room_id else ""
+
+    def _matches_group(e: Dict[str, Any]) -> bool:
+        if mg_id:
+            return str(e.get("merge_group_id") or "").strip() == mg_id and e["day"] == old_day
+        return (
+            get_item_department(e, setup) == target_dept
+            and int(e["semester"]) == sem
+            and str(e["section"]).strip() == sec
+            and e["day"] == old_day
+        )
+
+    is_lab_block = bool(target.get("is_lab")) and int(target.get("duration") or 1) == 2
+    if is_lab_block:
+        lab_sess_id = target.get("lab_session_id") or ""
+        matching_pair = next((pair for pair in VALID_LAB_PAIRS if pair[0] == new_p or pair[1] == new_p), None)
+        if not matching_pair:
+            return 409, {
+                "valid": False,
+                "error": "A 2-hour lab session must start at Period 1 (9:00 AM), Period 3 (11:15 AM), or Period 5 (2:00 PM).",
+                "validation": {
+                    "valid": False,
+                    "total_errors": 1,
+                    "errors": [{
+                        "error_code": "LAB_BREAK_SPLIT",
+                        "category": "Consecutive Lab Periods",
+                        "message": "INVALID LAB TIME SLOT",
+                        "reason": "Lab sessions occupy 2 consecutive periods and cannot cross morning break or lunch.",
+                        "suggestion": "Choose 9:00–11:00 AM, 11:15 AM–1:15 PM, or 2:00–4:00 PM.",
+                    }],
+                    "warnings": [],
+                },
+                "suggestions": suggest_alternatives_for_entry(setup, entries, target, fac_map, subj_map, room_map),
+            }
+        # Find partner lab period indices matching this session across participating class(es)
+        group_indices = [
+            i
+            for i, e in enumerate(entries)
+            if _matches_group(e)
+            and int(e["subject_id"]) == int(target["subject_id"])
+            and (
+                (lab_sess_id and e.get("lab_session_id") == lab_sess_id)
+                or abs(int(e["period_index"]) - old_p) <= 1
+            )
+        ]
+        distinct_periods = sorted({int(entries[idx]["period_index"]) for idx in group_indices})
+        if len(distinct_periods) == 2:
+            period_remap = {distinct_periods[0]: matching_pair[0], distinct_periods[1]: matching_pair[1]}
+            for g_idx in group_indices:
+                p_val = period_remap[int(entries[g_idx]["period_index"])]
+                entries[g_idx]["day"] = new_day
+                entries[g_idx]["period_index"] = p_val
+                entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL[p_val]
+                entries[g_idx]["faculty_id"] = new_fac_id
+                entries[g_idx]["faculty_name"] = new_fac_name
+                entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
+                entries[g_idx]["room_name"] = new_room_name
+                entries[g_idx]["is_manual_edit"] = True
+        else:
+            for g_idx in (group_indices or [target_idx]):
+                entries[g_idx]["day"] = new_day
+                entries[g_idx]["period_index"] = new_p
+                entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
+                entries[g_idx]["faculty_id"] = new_fac_id
+                entries[g_idx]["faculty_name"] = new_fac_name
+                entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
+                entries[g_idx]["room_name"] = new_room_name
+                entries[g_idx]["is_manual_edit"] = True
+    else:
+        move_indices = [
+            i
+            for i, e in enumerate(entries)
+            if _matches_group(e) and int(e["period_index"]) == old_p
+        ] or [target_idx]
+        for g_idx in move_indices:
+            entries[g_idx]["day"] = new_day
+            entries[g_idx]["period_index"] = new_p
+            entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
+            entries[g_idx]["faculty_id"] = new_fac_id
+            entries[g_idx]["faculty_name"] = new_fac_name
+            entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
+            entries[g_idx]["room_name"] = new_room_name
+            entries[g_idx]["is_manual_edit"] = True
+
+    validation = validate_timetable(setup, entries, fac_map, subj_map, room_map)
+    if not validation["valid"]:
+        suggestions = suggest_alternatives_for_entry(
+            setup, setup.get("entries") or [], target, fac_map, subj_map, room_map
+        )
+        return 409, {
+            "saved": False,
+            "valid": False,
+            "validation": validation,
+            "suggestions": suggestions,
+            "message": validation["errors"][0].get("message", "Conflict detected."),
+        }
+
+    return 200, {
+        "saved": True,
+        "valid": True,
+        "entries": entries,
+        "validation": validation,
+        "message": (
+            "Merged class edit validated and moved for all linked classes."
+            if mg_id
+            else "Manual timetable edit validated and saved."
+        ),
+    }
 
 
 class TimetableService:
@@ -87,125 +241,7 @@ class TimetableService:
         fac_map, subj_map, room_map = self._maps_from_payload(payload)
         edit_req = payload.get("edit") or payload
         entries = [dict(e) for e in (setup.get("entries") or [])]
-
-        sem = int(edit_req["semester"])
-        sec = str(edit_req["section"]).strip()
-        old_day = str(edit_req["old_day"])
-        old_p = int(edit_req["old_period_index"])
-        new_day = str(edit_req.get("new_day") or old_day)
-        new_p = int(edit_req.get("new_period_index") if edit_req.get("new_period_index") is not None else old_p)
-
-        target_idx = next(
-            (
-                i
-                for i, e in enumerate(entries)
-                if int(e["semester"]) == sem
-                and str(e["section"]).strip() == sec
-                and e["day"] == old_day
-                and int(e["period_index"]) == old_p
-            ),
-            None,
-        )
-        if target_idx is None:
-            return 404, {"error": "Target timetable entry not found."}
-
-        target = entries[target_idx]
-        new_fac_id = str(edit_req.get("new_faculty_id") or target["faculty_id"])
-        new_room_id = int(edit_req["new_room_id"]) if edit_req.get("new_room_id") else target.get("room_id")
-
-        if new_fac_id not in fac_map:
-            return 400, {"error": f"Faculty '{new_fac_id}' does not exist."}
-        if new_room_id is not None and int(new_room_id) not in room_map:
-            return 400, {"error": f"Room ID '{new_room_id}' does not exist."}
-
-        new_fac_name = fac_map[new_fac_id]["name"]
-        new_room_name = room_map[int(new_room_id)]["name"] if new_room_id else ""
-
-        is_lab_block = bool(target.get("is_lab")) and int(target.get("duration") or 1) == 2
-        if is_lab_block:
-            lab_sess_id = target.get("lab_session_id") or ""
-            group_indices = [
-                i
-                for i, e in enumerate(entries)
-                if int(e["semester"]) == sem
-                and str(e["section"]).strip() == sec
-                and e["day"] == old_day
-                and int(e["subject_id"]) == int(target["subject_id"])
-                and (
-                    (lab_sess_id and e.get("lab_session_id") == lab_sess_id)
-                    or abs(int(e["period_index"]) - old_p) <= 1
-                )
-            ]
-            matching_pair = next((pair for pair in VALID_LAB_PAIRS if pair[0] == new_p or pair[1] == new_p), None)
-            if not matching_pair:
-                return 409, {
-                    "valid": False,
-                    "error": "A 2-hour lab session must start at Period 1 (9:00 AM), Period 3 (11:15 AM), or Period 5 (2:00 PM).",
-                    "validation": {
-                        "valid": False,
-                        "total_errors": 1,
-                        "errors": [{
-                            "error_code": "LAB_BREAK_SPLIT",
-                            "category": "Consecutive Lab Periods",
-                            "message": "INVALID LAB TIME SLOT",
-                            "reason": "Lab sessions occupy 2 consecutive periods and cannot cross morning break or lunch.",
-                            "suggestion": "Choose 9:00–11:00 AM, 11:15 AM–1:15 PM, or 2:00–4:00 PM.",
-                        }],
-                        "warnings": [],
-                    },
-                    "suggestions": suggest_alternatives_for_entry(setup, entries, target, fac_map, subj_map, room_map),
-                }
-            if len(group_indices) == 2:
-                group_indices.sort(key=lambda idx: int(entries[idx]["period_index"]))
-                for offset, g_idx in enumerate(group_indices):
-                    p_val = matching_pair[offset]
-                    entries[g_idx]["day"] = new_day
-                    entries[g_idx]["period_index"] = p_val
-                    entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL[p_val]
-                    entries[g_idx]["faculty_id"] = new_fac_id
-                    entries[g_idx]["faculty_name"] = new_fac_name
-                    entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
-                    entries[g_idx]["room_name"] = new_room_name
-                    entries[g_idx]["is_manual_edit"] = True
-            else:
-                entries[target_idx]["day"] = new_day
-                entries[target_idx]["period_index"] = new_p
-                entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
-                entries[target_idx]["faculty_id"] = new_fac_id
-                entries[target_idx]["faculty_name"] = new_fac_name
-                entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
-                entries[target_idx]["room_name"] = new_room_name
-                entries[target_idx]["is_manual_edit"] = True
-        else:
-            entries[target_idx]["day"] = new_day
-            entries[target_idx]["period_index"] = new_p
-            entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
-            entries[target_idx]["faculty_id"] = new_fac_id
-            entries[target_idx]["faculty_name"] = new_fac_name
-            entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
-            entries[target_idx]["room_name"] = new_room_name
-            entries[target_idx]["is_manual_edit"] = True
-
-        validation = validate_timetable(setup, entries, fac_map, subj_map, room_map)
-        if not validation["valid"]:
-            suggestions = suggest_alternatives_for_entry(
-                setup, setup.get("entries") or [], target, fac_map, subj_map, room_map
-            )
-            return 409, {
-                "saved": False,
-                "valid": False,
-                "validation": validation,
-                "suggestions": suggestions,
-                "message": validation["errors"][0].get("message", "Conflict detected."),
-            }
-
-        return 200, {
-            "saved": True,
-            "valid": True,
-            "entries": entries,
-            "validation": validation,
-            "message": "Manual timetable edit validated and saved.",
-        }
+        return _apply_manual_edit_entries(setup, entries, edit_req, fac_map, subj_map, room_map)
 
     def compute_regenerate(self, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         setup = payload.get("setup") or {}
@@ -288,11 +324,11 @@ class TimetableService:
 
         if mode == "keep_manual" and fixed_entries:
             fixed_keys = {
-                (int(fe["semester"]), str(fe["section"]), str(fe["day"]), int(fe["period_index"]))
+                (get_item_department(fe, setup), int(fe["semester"]), str(fe["section"]), str(fe["day"]), int(fe["period_index"]))
                 for fe in fixed_entries
             }
             for ne in new_entries:
-                if (int(ne["semester"]), str(ne["section"]), str(ne["day"]), int(ne["period_index"])) in fixed_keys:
+                if (get_item_department(ne, setup), int(ne["semester"]), str(ne["section"]), str(ne["day"]), int(ne["period_index"])) in fixed_keys:
                     ne["is_manual_edit"] = True
 
         seen_list.append(new_sig)
@@ -372,131 +408,17 @@ class TimetableService:
         if not setup:
             raise KeyError("Timetable setup not found.")
         fac_map, subj_map, room_map = self._maps()
-
-        sem = int(payload["semester"])
-        sec = str(payload["section"]).strip()
-        old_day = str(payload["old_day"])
-        old_p = int(payload["old_period_index"])
-        new_day = str(payload.get("new_day") or old_day)
-        new_p = int(payload.get("new_period_index") if payload.get("new_period_index") is not None else old_p)
-
         entries = [dict(e) for e in setup["entries"]]
-        target_idx = next(
-            (
-                i
-                for i, e in enumerate(entries)
-                if int(e["semester"]) == sem
-                and str(e["section"]).strip() == sec
-                and e["day"] == old_day
-                and int(e["period_index"]) == old_p
-            ),
-            None,
-        )
-        if target_idx is None:
-            return 404, {"error": "Target timetable entry not found."}
-
-        target = entries[target_idx]
-        new_fac_id = str(payload.get("new_faculty_id") or target["faculty_id"])
-        new_room_id = int(payload["new_room_id"]) if payload.get("new_room_id") else target.get("room_id")
-
-        if new_fac_id not in fac_map:
-            return 400, {"error": f"Faculty '{new_fac_id}' does not exist."}
-        if new_room_id is not None and int(new_room_id) not in room_map:
-            return 400, {"error": f"Room ID '{new_room_id}' does not exist."}
-
-        new_fac_name = fac_map[new_fac_id]["name"]
-        new_room_name = room_map[int(new_room_id)]["name"] if new_room_id else ""
-
-        # Identify whether moving a 2-period lab session
-        is_lab_block = bool(target.get("is_lab")) and int(target.get("duration") or 1) == 2
-        if is_lab_block:
-            lab_sess_id = target.get("lab_session_id") or ""
-            # Find matching indices in this lab session on old_day
-            group_indices = [
-                i
-                for i, e in enumerate(entries)
-                if int(e["semester"]) == sem
-                and str(e["section"]).strip() == sec
-                and e["day"] == old_day
-                and int(e["subject_id"]) == int(target["subject_id"])
-                and (
-                    (lab_sess_id and e.get("lab_session_id") == lab_sess_id)
-                    or abs(int(e["period_index"]) - old_p) <= 1
-                )
-            ]
-            # Validate new_p starts a valid lab pair
-            matching_pair = next((pair for pair in VALID_LAB_PAIRS if pair[0] == new_p or pair[1] == new_p), None)
-            if not matching_pair:
-                return 409, {
-                    "valid": False,
-                    "error": "A 2-hour lab session must start at Period 1 (9:00 AM), Period 3 (11:15 AM), or Period 5 (2:00 PM).",
-                    "validation": {
-                        "valid": False,
-                        "total_errors": 1,
-                        "errors": [{
-                            "error_code": "LAB_BREAK_SPLIT",
-                            "category": "Consecutive Lab Periods",
-                            "message": "INVALID LAB TIME SLOT",
-                            "reason": "Lab sessions occupy 2 consecutive periods and cannot cross morning break or lunch.",
-                            "suggestion": "Choose 9:00–11:00 AM, 11:15 AM–1:15 PM, or 2:00–4:00 PM.",
-                        }],
-                        "warnings": [],
-                    },
-                    "suggestions": suggest_alternatives_for_entry(setup, entries, target, fac_map, subj_map, room_map),
-                }
-            if len(group_indices) == 2:
-                group_indices.sort(key=lambda idx: int(entries[idx]["period_index"]))
-                for offset, g_idx in enumerate(group_indices):
-                    p_val = matching_pair[offset]
-                    entries[g_idx]["day"] = new_day
-                    entries[g_idx]["period_index"] = p_val
-                    entries[g_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL[p_val]
-                    entries[g_idx]["faculty_id"] = new_fac_id
-                    entries[g_idx]["faculty_name"] = new_fac_name
-                    entries[g_idx]["room_id"] = int(new_room_id) if new_room_id else None
-                    entries[g_idx]["room_name"] = new_room_name
-                    entries[g_idx]["is_manual_edit"] = True
-            else:
-                entries[target_idx]["day"] = new_day
-                entries[target_idx]["period_index"] = new_p
-                entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
-                entries[target_idx]["faculty_id"] = new_fac_id
-                entries[target_idx]["faculty_name"] = new_fac_name
-                entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
-                entries[target_idx]["room_name"] = new_room_name
-                entries[target_idx]["is_manual_edit"] = True
-        else:
-            entries[target_idx]["day"] = new_day
-            entries[target_idx]["period_index"] = new_p
-            entries[target_idx]["slot_label"] = PERIOD_INDEX_TO_LABEL.get(new_p, "")
-            entries[target_idx]["faculty_id"] = new_fac_id
-            entries[target_idx]["faculty_name"] = new_fac_name
-            entries[target_idx]["room_id"] = int(new_room_id) if new_room_id else None
-            entries[target_idx]["room_name"] = new_room_name
-            entries[target_idx]["is_manual_edit"] = True
-
-        # Check if new faculty/room differs from original setup assignment? Note: manual edit might change room or faculty!
-        # Temporarily build setup copy with updated faculty/room for this assignment only if faculty/room changed in manual edit,
-        # OR validate against original rules (note: if user explicitly changed faculty/room on a single period of a multi-hour subject,
-        # validator still checks clashes, availability, room clashes, hours, lab continuity, separate lab days!).
-        validation = validate_timetable(setup, entries, fac_map, subj_map, room_map)
-        if not validation["valid"]:
-            suggestions = suggest_alternatives_for_entry(setup, setup["entries"], target, fac_map, subj_map, room_map)
-            return 409, {
-                "saved": False,
-                "valid": False,
-                "validation": validation,
-                "suggestions": suggestions,
-                "message": validation["errors"][0].get("message", "Conflict detected."),
-            }
-
-        updated = self.db.record_manual_edit_entries(setup_id, entries)
+        status, res = _apply_manual_edit_entries(setup, entries, payload, fac_map, subj_map, room_map)
+        if status != 200:
+            return status, res
+        updated = self.db.record_manual_edit_entries(setup_id, res["entries"])
         return 200, {
             "saved": True,
             "valid": True,
             "setup": updated,
-            "validation": validation,
-            "message": "Manual timetable edit validated and saved.",
+            "validation": res["validation"],
+            "message": res["message"],
         }
 
     def regenerate(self, setup_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -584,11 +506,11 @@ class TimetableService:
         # Preserve is_manual_edit flag on fixed_entries if keep_manual was chosen
         if mode == "keep_manual" and fixed_entries:
             fixed_keys = {
-                (int(fe["semester"]), str(fe["section"]), str(fe["day"]), int(fe["period_index"]))
+                (get_item_department(fe, setup), int(fe["semester"]), str(fe["section"]), str(fe["day"]), int(fe["period_index"]))
                 for fe in fixed_entries
             }
             for ne in new_entries:
-                if (int(ne["semester"]), str(ne["section"]), str(ne["day"]), int(ne["period_index"])) in fixed_keys:
+                if (get_item_department(ne, setup), int(ne["semester"]), str(ne["section"]), str(ne["day"]), int(ne["period_index"])) in fixed_keys:
                     ne["is_manual_edit"] = True
 
         updated = self.db.save_generated_entries(

@@ -19,10 +19,44 @@ export const SavedTimetables: React.FC<SavedTimetablesProps> = ({
     finalizedList[0] || null
   );
   const [viewMode, setViewMode] = useState<'section' | 'faculty'>('section');
+  const [deptFilter, setDeptFilter] = useState<string>('ALL');
 
   const activeFinal = selectedFinal
     ? finalizedList.find((f) => f.id === selectedFinal.id) || finalizedList[0] || null
     : finalizedList[0] || null;
+
+  const activeDepts: string[] = activeFinal
+    ? activeFinal.setup_snapshot.departments && activeFinal.setup_snapshot.departments.length > 0
+      ? activeFinal.setup_snapshot.departments
+      : activeFinal.department
+      ? [activeFinal.department]
+      : []
+    : [];
+
+  const activePairs: { department: string; semester: number; section: string }[] = [];
+  if (activeFinal) {
+    const snap = activeFinal.setup_snapshot;
+    if (snap.sections_by_dept && Object.keys(snap.sections_by_dept).length > 0) {
+      for (const d of activeDepts) {
+        const deptMap = snap.sections_by_dept[d] || {};
+        for (const sem of snap.semesters) {
+          for (const sec of deptMap[String(sem)] || []) {
+            activePairs.push({ department: d, semester: sem, section: sec });
+          }
+        }
+      }
+    } else {
+      const primaryDept = activeDepts[0] || activeFinal.department || '';
+      for (const sem of snap.semesters) {
+        for (const sec of snap.sections[String(sem)] || []) {
+          activePairs.push({ department: primaryDept, semester: sem, section: sec });
+        }
+      }
+    }
+  }
+
+  const visiblePairs =
+    deptFilter === 'ALL' ? activePairs : activePairs.filter((p) => p.department === deptFilter);
 
   const activeDrafts = setupsList.filter((s) => s.status !== 'finalized');
 
@@ -56,7 +90,10 @@ export const SavedTimetables: React.FC<SavedTimetablesProps> = ({
                   <button
                     key={f.id}
                     type="button"
-                    onClick={() => setSelectedFinal(f)}
+                    onClick={() => {
+                      setSelectedFinal(f);
+                      setDeptFilter('ALL');
+                    }}
                     className={`text-left p-5 rounded-xl border transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-blue-50/50 dark:bg-blue-950/40 border-blue-600 dark:border-blue-500'
@@ -144,20 +181,52 @@ export const SavedTimetables: React.FC<SavedTimetablesProps> = ({
                   </div>
                 </div>
 
+                {activeDepts.length > 1 && (
+                  <div className="no-print flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      Filter Department:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDeptFilter('ALL')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                        deptFilter === 'ALL'
+                          ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      All Branches ({activePairs.length})
+                    </button>
+                    {activeDepts.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setDeptFilter(d)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                          deptFilter === d
+                            ? 'bg-blue-700 dark:bg-blue-600 text-white border-blue-700 dark:border-blue-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {d} ({activePairs.filter((p) => p.department === d).length})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {viewMode === 'section' ? (
                   <div className="space-y-6">
-                    {activeFinal.setup_snapshot.semesters.flatMap((sem) =>
-                      (activeFinal.setup_snapshot.sections[String(sem)] || []).map((sec) => (
-                        <SectionTimetableGrid
-                          key={`${sem}-${sec}`}
-                          semester={sem}
-                          section={sec}
-                          entries={activeFinal.entries}
-                          saturdayEnabled={activeFinal.setup_snapshot.saturday_enabled}
-                          saturdayPeriods={activeFinal.setup_snapshot.saturday_periods}
-                        />
-                      ))
-                    )}
+                    {visiblePairs.map(({ department: pDept, semester: sem, section: sec }) => (
+                      <SectionTimetableGrid
+                        key={`${pDept}-${sem}-${sec}`}
+                        department={pDept}
+                        semester={sem}
+                        section={sec}
+                        entries={activeFinal.entries}
+                        saturdayEnabled={activeFinal.setup_snapshot.saturday_enabled}
+                        saturdayPeriods={activeFinal.setup_snapshot.saturday_periods}
+                      />
+                    ))}
                   </div>
                 ) : (
                   <div className="space-y-6">

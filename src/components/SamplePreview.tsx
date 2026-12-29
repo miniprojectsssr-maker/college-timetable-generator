@@ -56,6 +56,7 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'section' | 'semester' | 'faculty' | 'overall'>('section');
   const [selectedSem, setSelectedSem] = useState<number>(setup.semesters[0] || 1);
+  const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [validation, setValidation] = useState<ValidationResult | null>(null);
   const [validating, setValidating] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -189,15 +190,44 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
     }
   };
 
-  const sectionPairs: { semester: number; section: string }[] = [];
-  for (const sem of setup.semesters) {
-    for (const sec of setup.sections[String(sem)] || []) {
-      sectionPairs.push({ semester: sem, section: sec });
+  const setupDepartments: string[] =
+    setup.departments && setup.departments.length > 0
+      ? setup.departments
+      : setup.department
+      ? [setup.department]
+      : ['General'];
+
+  const allSectionPairs: { department: string; semester: number; section: string }[] = [];
+  if (setup.sections_by_dept && Object.keys(setup.sections_by_dept).length > 0) {
+    for (const dept of setupDepartments) {
+      const deptMap = setup.sections_by_dept[dept] || {};
+      for (const sem of setup.semesters) {
+        for (const sec of deptMap[String(sem)] || []) {
+          allSectionPairs.push({ department: dept, semester: sem, section: sec });
+        }
+      }
+    }
+  } else {
+    const primaryDept = setupDepartments[0] || setup.department || '';
+    for (const sem of setup.semesters) {
+      for (const sec of setup.sections[String(sem)] || []) {
+        allSectionPairs.push({ department: primaryDept, semester: sem, section: sec });
+      }
     }
   }
 
+  const sectionPairs =
+    deptFilter === 'ALL'
+      ? allSectionPairs
+      : allSectionPairs.filter((p) => p.department === deptFilter);
+
+  const visibleEntries =
+    deptFilter === 'ALL'
+      ? setup.entries
+      : setup.entries.filter((e) => !e.department || e.department === deptFilter);
+
   const facultyInTimetable = Array.from(
-    new Map(setup.entries.map((e) => [e.faculty_id, e.faculty_name])).entries()
+    new Map(visibleEntries.map((e) => [e.faculty_id, e.faculty_name])).entries()
   );
 
   return (
@@ -218,10 +248,10 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
               )}
             </div>
             <h2 className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
-              {setup.college_name || 'College Timetable'} · {setup.department}
+              {setup.college_name || 'College Timetable'} · {setupDepartments.join(', ')}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Semesters: {setup.semesters.join(', ')} · Working Days: {setup.working_days.join(', ')}
+              Branches: {setupDepartments.join(', ')} · Semesters: {setup.semesters.join(', ')} · Working Days: {setup.working_days.join(', ')}
               {setup.saturday_enabled ? ' + Saturday' : ' · Saturday: AICTE ACTIVITY'}
             </p>
           </div>
@@ -385,12 +415,47 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
         </div>
       </div>
 
+      {/* Department Filter Bar (only when multiple branches exist) */}
+      {setupDepartments.length > 1 && (
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+            Filter Department:
+          </span>
+          <button
+            type="button"
+            onClick={() => setDeptFilter('ALL')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              deptFilter === 'ALL'
+                ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+            }`}
+          >
+            All Branches ({allSectionPairs.length})
+          </button>
+          {setupDepartments.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDeptFilter(d)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                deptFilter === d
+                  ? 'bg-blue-700 dark:bg-blue-600 text-white border-blue-700 dark:border-blue-600'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              {d} ({allSectionPairs.filter((p) => p.department === d).length})
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Timetable Display */}
       <div className="print-container space-y-6">
         {viewMode === 'section' &&
-          sectionPairs.map(({ semester, section }, idx) => (
+          sectionPairs.map(({ department: pDept, semester, section }, idx) => (
             <SectionTimetableGrid
-              key={`${semester}-${section}`}
+              key={`${pDept}-${semester}-${section}`}
+              department={pDept}
               semester={semester}
               section={section}
               entries={setup.entries}
@@ -406,7 +471,7 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
 
         {viewMode === 'semester' && (
           <div className="space-y-4">
-            <div className="no-print flex items-center gap-2">
+            <div className="no-print flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Select Semester:</span>
               {setup.semesters.map((s) => (
                 <button
@@ -423,21 +488,24 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
                 </button>
               ))}
             </div>
-            {(setup.sections[String(selectedSem)] || []).map((sec, idx) => (
-              <SectionTimetableGrid
-                key={`${selectedSem}-${sec}`}
-                semester={selectedSem}
-                section={sec}
-                entries={setup.entries}
-                saturdayEnabled={setup.saturday_enabled}
-                saturdayPeriods={setup.saturday_periods}
-                editable={true}
-                highlightSlot={highlightSlot}
-                animateKey={regenAnimKey}
-                animateDelay={idx * 0.07}
-                onEditEntry={(entry) => setEditingEntry(entry)}
-              />
-            ))}
+            {sectionPairs
+              .filter((p) => p.semester === selectedSem)
+              .map(({ department: pDept, semester, section }, idx) => (
+                <SectionTimetableGrid
+                  key={`${pDept}-${semester}-${section}`}
+                  department={pDept}
+                  semester={semester}
+                  section={section}
+                  entries={setup.entries}
+                  saturdayEnabled={setup.saturday_enabled}
+                  saturdayPeriods={setup.saturday_periods}
+                  editable={true}
+                  highlightSlot={highlightSlot}
+                  animateKey={regenAnimKey}
+                  animateDelay={idx * 0.07}
+                  onEditEntry={(entry) => setEditingEntry(entry)}
+                />
+              ))}
           </div>
         )}
 
@@ -466,12 +534,13 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
             }`}
           >
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              Overall Department Schedule ({setup.entries.length} periods)
+              Overall Schedule ({visibleEntries.length} class-periods)
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-900 dark:bg-slate-950 text-white text-left">
+                    <th className="p-3">Department</th>
                     <th className="p-3">Sem / Sec</th>
                     <th className="p-3">Day</th>
                     <th className="p-3">Time Slot</th>
@@ -479,12 +548,23 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
                     <th className="p-3">Type</th>
                     <th className="p-3">Faculty</th>
                     <th className="p-3">Room / Lab</th>
+                    <th className="p-3">Merged</th>
                     <th className="p-3 text-right">Edit</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {setup.entries.map((e, i) => (
-                    <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  {visibleEntries.map((e, i) => (
+                    <tr
+                      key={i}
+                      className={
+                        e.is_merged || e.merge_group_id
+                          ? 'bg-violet-50/40 dark:bg-violet-950/20 hover:bg-violet-50 dark:hover:bg-violet-950/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }
+                    >
+                      <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
+                        {e.department || setupDepartments[0] || '-'}
+                      </td>
                       <td className="p-3 font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
                         Sem {e.semester} · {e.section}
                       </td>
@@ -500,6 +580,13 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
                         {e.faculty_name} ({e.faculty_id})
                       </td>
                       <td className="p-3 text-slate-700 dark:text-slate-300">{e.room_name || '-'}</td>
+                      <td className="p-3 text-violet-800 dark:text-violet-300 font-semibold">
+                        {e.is_merged || e.merge_group_id
+                          ? e.merged_with && e.merged_with.length > 0
+                            ? `w/ ${e.merged_with.join(', ')}`
+                            : 'Merged'
+                          : '-'}
+                      </td>
                       <td className="p-3 text-right">
                         <button
                           type="button"
@@ -557,13 +644,17 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
                   )}
                   {err.first_assignment && (
                     <div className="text-xs text-red-800 dark:text-red-300">
-                      First assignment: Sem {err.first_assignment.semester} Sec {err.first_assignment.section} ·{' '}
+                      First assignment:{' '}
+                      {err.first_assignment.department ? `${err.first_assignment.department} · ` : ''}
+                      Sem {err.first_assignment.semester} Sec {err.first_assignment.section} ·{' '}
                       {err.first_assignment.subject_code || err.first_assignment.subject_name} ({err.first_assignment.time})
                     </div>
                   )}
                   {err.second_assignment && (
                     <div className="text-xs text-red-800 dark:text-red-300">
-                      Second assignment: Sem {err.second_assignment.semester} Sec {err.second_assignment.section} ·{' '}
+                      Second assignment:{' '}
+                      {err.second_assignment.department ? `${err.second_assignment.department} · ` : ''}
+                      Sem {err.second_assignment.semester} Sec {err.second_assignment.section} ·{' '}
                       {err.second_assignment.subject_code || err.second_assignment.subject_name} ({err.second_assignment.time})
                     </div>
                   )}
@@ -674,7 +765,7 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
 
       {showAddFaculty && (
         <FacultyFormModal
-          defaultDepartment={setup.department}
+          defaultDepartment={setupDepartments[0] || setup.department}
           onClose={() => setShowAddFaculty(false)}
           onSaved={async () => {
             setShowAddFaculty(false);
@@ -685,7 +776,7 @@ export const SamplePreview: React.FC<SamplePreviewProps> = ({
 
       {showAddSubject && (
         <SubjectFormModal
-          defaultDepartment={setup.department}
+          defaultDepartment={setupDepartments[0] || setup.department}
           defaultSemester={setup.semesters[0] || 3}
           onClose={() => setShowAddSubject(false)}
           onSaved={async () => {

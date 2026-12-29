@@ -34,9 +34,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onContinueSetup,
   onNavigate,
 }) => {
+  const latestDeptLabel = latestSetup
+    ? latestSetup.departments && latestSetup.departments.length > 0
+      ? latestSetup.departments.join(', ')
+      : latestSetup.department
+    : '';
   const canContinue = Boolean(
     latestSetup &&
-      (latestSetup.department ||
+      (latestDeptLabel ||
         latestSetup.college_name ||
         latestSetup.semesters.length > 0 ||
         latestSetup.current_step > 1 ||
@@ -152,7 +157,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </h3>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               {canContinue && latestSetup
-                ? `Resume ${latestSetup.department || 'Draft'} · Step ${latestSetup.current_step} of 10 · Status: ${latestSetup.status.replace('_', ' ')}`
+                ? `Resume ${latestDeptLabel || 'Draft'} · Step ${latestSetup.current_step} of 10 · Status: ${latestSetup.status.replace('_', ' ')}`
                 : 'No active previous setup saved yet. Create a new timetable to begin.'}
             </p>
           </button>

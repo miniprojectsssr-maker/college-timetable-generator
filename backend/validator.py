@@ -12,11 +12,54 @@ from backend.constants import (
 )
 
 
+def get_setup_departments(setup_data: Dict[str, Any]) -> List[str]:
+    raw_list = setup_data.get("departments")
+    result: List[str] = []
+    seen: Set[str] = set()
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            name = str(item or "").strip()
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                result.append(name)
+    if not result:
+        single = str(setup_data.get("department") or "").strip()
+        if single:
+            result.append(single)
+    return result
+
+
+def get_item_department(item: Dict[str, Any], setup_data: Dict[str, Any]) -> str:
+    explicit = str(item.get("department") or "").strip()
+    if explicit:
+        return explicit
+    depts = get_setup_departments(setup_data)
+    return depts[0] if depts else str(setup_data.get("department") or "").strip()
+
+
+def format_class_label(department: str, semester: int, section: str) -> str:
+    dept_part = f"{department} " if department else ""
+    return f"{dept_part}Sem {semester} {section}"
+
+
+def _same_merge_group(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    mg_a = str(a.get("merge_group_id") or "").strip()
+    mg_b = str(b.get("merge_group_id") or "").strip()
+    if not mg_a or mg_a != mg_b:
+        return False
+    return (
+        int(a.get("subject_id") or 0) == int(b.get("subject_id") or 0)
+        and str(a.get("faculty_id") or "") == str(b.get("faculty_id") or "")
+        and (int(a["room_id"]) if a.get("room_id") else None) == (int(b["room_id"]) if b.get("room_id") else None)
+    )
+
+
 def _format_assignment_info(entry: Dict[str, Any], department: str) -> Dict[str, Any]:
     p_idx = entry.get("period_index")
     time_label = entry.get("slot_label") or PERIOD_INDEX_TO_LABEL.get(p_idx, f"Period {p_idx}")
+    eff_dept = str(entry.get("department") or department or "").strip()
     return {
-        "department": department,
+        "department": eff_dept,
         "semester": entry.get("semester"),
         "section": entry.get("section"),
         "subject_id": entry.get("subject_id"),
@@ -88,14 +131,14 @@ def validate_inputs(
     errors: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
 
-    department = (setup_data.get("department") or "").strip()
-    if not department:
+    departments = get_setup_departments(setup_data)
+    if not departments:
         errors.append({
             "error_code": "MISSING_DEPARTMENT",
             "category": "Department Setup",
             "message": "DEPARTMENT NOT SELECTED",
-            "reason": "A department must be selected or entered before generating a timetable.",
-            "suggestion": "Go to Step 1 and select or enter a department name.",
+            "reason": "At least one department must be selected or entered before generating a timetable.",
+            "suggestion": "Go to Step 1 and select one or more departments/branches.",
             "step": 1,
         })
 
@@ -110,22 +153,54 @@ def validate_inputs(
             "step": 3,
         })
 
+    sections_by_dept = setup_data.get("sections_by_dept") or {}
     sections = setup_data.get("sections") or {}
-    section_keys: List[Tuple[int, str]] = []
-    for sem in semesters:
-        sec_list = sections.get(str(sem), sections.get(sem, []))
-        if not sec_list:
-            errors.append({
-                "error_code": "MISSING_SECTIONS",
-                "category": "Section Setup",
-                "message": f"NO SECTIONS CONFIGURED FOR SEMESTER {sem}",
-                "reason": f"Semester {sem} has no sections defined.",
-                "suggestion": f"Go to Step 4 and add at least one section (e.g., A) for Semester {sem}.",
-                "step": 4,
-            })
-        else:
-            for sec in sec_list:
-                section_keys.append((sem, str(sec).strip()))
+    section_keys: List[Tuple[str, int, str]] = []
+
+    active_sem_set = set(semesters)
+    active_dept_set = set(departments)
+
+    if isinstance(sections_by_dept, dict) and sections_by_dept and departments:
+        for dept in departments:
+            dept_map = sections_by_dept.get(dept) or {}
+            dept_sems = sorted(active_sem_set)
+            has_any_sec = False
+            for sem in dept_sems:
+                sec_list = dept_map.get(str(sem), dept_map.get(sem, []))
+                if sec_list:
+                    has_any_sec = True
+                    for sec in sec_list:
+                        clean_sec = str(sec).strip()
+                        if clean_sec:
+                            section_keys.append((dept, sem, clean_sec))
+            if not has_any_sec:
+                sem_list_str = ", ".join(str(s) for s in dept_sems)
+                errors.append({
+                    "error_code": "MISSING_SECTIONS",
+                    "category": "Section Setup",
+                    "message": f"NO SECTIONS CONFIGURED FOR {dept}",
+                    "reason": f"Department '{dept}' has no sections defined for the selected semester(s): {sem_list_str}." if sem_list_str else f"Department '{dept}' has no semesters/sections defined.",
+                    "suggestion": f"Go to Step 4 and add at least one section for {dept}.",
+                    "step": 4,
+                })
+    else:
+        default_dept = departments[0] if departments else ""
+        for sem in semesters:
+            sec_list = sections.get(str(sem), sections.get(sem, []))
+            if not sec_list:
+                errors.append({
+                    "error_code": "MISSING_SECTIONS",
+                    "category": "Section Setup",
+                    "message": f"NO SECTIONS CONFIGURED FOR SEMESTER {sem}",
+                    "reason": f"Semester {sem} has no sections defined.",
+                    "suggestion": f"Go to Step 4 and add at least one section (e.g., A) for Semester {sem}.",
+                    "step": 4,
+                })
+            else:
+                for sec in sec_list:
+                    clean_sec = str(sec).strip()
+                    if clean_sec:
+                        section_keys.append((default_dept, sem, clean_sec))
 
     active_slots = get_active_slots_for_setup(setup_data)
     active_days = list(active_slots.keys())
@@ -141,35 +216,50 @@ def validate_inputs(
             "step": 9,
         })
 
-    assignments = setup_data.get("assignments") or []
+    raw_assignments = setup_data.get("assignments") or []
+    assignments = [
+        a for a in raw_assignments
+        if (not active_sem_set or int(a.get("semester")) in active_sem_set)
+        and (not active_dept_set or get_item_department(a, setup_data) in active_dept_set)
+    ]
     if not assignments:
         errors.append({
             "error_code": "MISSING_ASSIGNMENTS",
             "category": "Subject Assignments",
             "message": "NO SUBJECT ASSIGNMENTS FOUND",
-            "reason": "No subjects and faculty have been assigned to any semester/section.",
+            "reason": (
+                "No subjects and faculty have been assigned to the selected department(s) and semester(s)."
+                if raw_assignments
+                else "No subjects and faculty have been assigned to any semester/section."
+            ),
             "suggestion": "Go to Step 7 and assign subjects, faculty, weekly hours, and rooms.",
             "step": 7,
         })
 
-    sec_hours: Dict[Tuple[int, str], int] = defaultdict(int)
-    sec_lab_subjects: Dict[Tuple[int, str], Set[int]] = defaultdict(set)
+    sec_hours: Dict[Tuple[str, int, str], int] = defaultdict(int)
+    sec_lab_subjects: Dict[Tuple[str, int, str], Set[int]] = defaultdict(set)
     fac_hours: Dict[str, int] = defaultdict(int)
     room_hours: Dict[int, int] = defaultdict(int)
+    seen_merge_groups_fac: Set[Tuple[str, str]] = set()
+    seen_merge_groups_room: Set[Tuple[str, int]] = set()
+    merge_group_defs: Dict[str, Dict[str, Any]] = {}
 
     for a in assignments:
+        dept = get_item_department(a, setup_data)
         sem = int(a.get("semester"))
         sec = str(a.get("section")).strip()
         subj_id = int(a.get("subject_id"))
         fac_id = str(a.get("faculty_id") or "")
         room_id = int(a["room_id"]) if a.get("room_id") else None
         hours = int(a.get("weekly_hours") or 0)
+        mg_id = str(a.get("merge_group_id") or "").strip()
+        cls_lbl = format_class_label(dept, sem, sec)
 
         if subj_id not in subjects_map:
             errors.append({
                 "error_code": "INVALID_SUBJECT",
                 "category": "Subject Assignment",
-                "message": f"INVALID SUBJECT IN SEMESTER {sem} SECTION {sec}",
+                "message": f"INVALID SUBJECT IN {cls_lbl}",
                 "reason": f"Subject ID {subj_id} does not exist in the database.",
                 "suggestion": "Select a valid saved subject in Step 7.",
                 "step": 7,
@@ -179,7 +269,7 @@ def validate_inputs(
             errors.append({
                 "error_code": "INVALID_FACULTY",
                 "category": "Faculty Assignment",
-                "message": f"INVALID FACULTY FOR {subjects_map[subj_id]['name']} (SEM {sem} SEC {sec})",
+                "message": f"INVALID FACULTY FOR {subjects_map[subj_id]['name']} ({cls_lbl})",
                 "reason": f"Faculty ID '{fac_id}' does not exist in the database.",
                 "suggestion": "Select a valid saved faculty member in Step 7.",
                 "step": 7,
@@ -189,7 +279,7 @@ def validate_inputs(
             errors.append({
                 "error_code": "INVALID_ROOM",
                 "category": "Room Assignment",
-                "message": f"INVALID ROOM FOR {subjects_map[subj_id]['name']} (SEM {sem} SEC {sec})",
+                "message": f"INVALID ROOM FOR {subjects_map[subj_id]['name']} ({cls_lbl})",
                 "reason": f"Room ID {room_id} does not exist.",
                 "suggestion": "Select a valid classroom or laboratory in Step 7.",
                 "step": 7,
@@ -199,61 +289,87 @@ def validate_inputs(
             errors.append({
                 "error_code": "INVALID_WEEKLY_HOURS",
                 "category": "Subject Assignment",
-                "message": f"INVALID WEEKLY HOURS FOR {subjects_map[subj_id]['code']}",
+                "message": f"INVALID WEEKLY HOURS FOR {subjects_map[subj_id]['code'] or subjects_map[subj_id]['name']}",
                 "reason": f"Weekly hours must be positive (found {hours}).",
                 "suggestion": "Set weekly hours >= 1 in Step 7.",
                 "step": 7,
             })
             continue
 
-        sec_hours[(sem, sec)] += hours
-        fac_hours[fac_id] += hours
-        if room_id is not None:
-            room_hours[room_id] += hours
+        lab_dur = int(a.get("lab_duration") or (2 if _is_lab_subject(a, subjects_map) else 1))
+        if mg_id:
+            sig = (subj_id, fac_id, room_id, hours, lab_dur)
+            if mg_id in merge_group_defs and merge_group_defs[mg_id]["sig"] != sig:
+                errors.append({
+                    "error_code": "MERGED_GROUP_MISMATCH",
+                    "category": "Merged Classes",
+                    "message": f"MERGED CLASS GROUP '{mg_id}' HAS MISMATCHED SETTINGS",
+                    "reason": (
+                        f"Classes in merge group '{mg_id}' must share the same subject, faculty, room, "
+                        "weekly hours, and lab duration."
+                    ),
+                    "suggestion": "Remove and re-create the merged class assignment in Step 7 so all sections match.",
+                    "step": 7,
+                })
+            else:
+                merge_group_defs[mg_id] = {"sig": sig, "label": a.get("merge_group_label") or mg_id}
+
+        sec_hours[(dept, sem, sec)] += hours
+        # Count faculty and room hours ONCE per merged group!
+        if mg_id:
+            if (mg_id, fac_id) not in seen_merge_groups_fac:
+                seen_merge_groups_fac.add((mg_id, fac_id))
+                fac_hours[fac_id] += hours
+            if room_id is not None and (mg_id, room_id) not in seen_merge_groups_room:
+                seen_merge_groups_room.add((mg_id, room_id))
+                room_hours[room_id] += hours
+        else:
+            fac_hours[fac_id] += hours
+            if room_id is not None:
+                room_hours[room_id] += hours
 
         is_lab = _is_lab_subject(a, subjects_map)
         if is_lab:
-            sec_lab_subjects[(sem, sec)].add(subj_id)
-            lab_dur = int(a.get("lab_duration") or 2)
+            sec_lab_subjects[(dept, sem, sec)].add(subj_id)
             if lab_dur == 2 and hours % 2 != 0:
                 warnings.append({
                     "error_code": "ODD_LAB_HOURS",
                     "category": "Lab Configuration",
-                    "message": f"Lab '{subjects_map[subj_id]['name']}' in Sem {sem} Sec {sec} has odd weekly hours ({hours})",
+                    "message": f"Lab '{subjects_map[subj_id]['name']}' in {cls_lbl} has odd weekly hours ({hours})",
                     "reason": "Normal lab sessions occupy 2 consecutive periods; odd hours will leave a 1-period remainder.",
                     "suggestion": "Set weekly hours to a multiple of 2 (e.g. 2 or 4) unless 1-hour practical remainder is intended.",
                 })
 
-    for (sem, sec) in section_keys:
-        if sec_hours[(sem, sec)] == 0:
+    for (dept, sem, sec) in section_keys:
+        cls_lbl = format_class_label(dept, sem, sec)
+        if sec_hours[(dept, sem, sec)] == 0:
             errors.append({
                 "error_code": "EMPTY_SECTION_ASSIGNMENTS",
                 "category": "Subject Assignments",
-                "message": f"NO SUBJECTS ASSIGNED TO SEMESTER {sem} SECTION {sec}",
-                "reason": f"Semester {sem} Section {sec} has 0 assigned weekly hours.",
-                "suggestion": f"Assign at least one subject to Semester {sem} Section {sec} in Step 7.",
+                "message": f"NO SUBJECTS ASSIGNED TO {cls_lbl}",
+                "reason": f"{cls_lbl} has 0 assigned weekly hours.",
+                "suggestion": f"Assign at least one subject to {cls_lbl} in Step 7.",
                 "step": 7,
             })
-        elif sec_hours[(sem, sec)] > total_weekly_slots:
+        elif sec_hours[(dept, sem, sec)] > total_weekly_slots:
             errors.append({
                 "error_code": "SECTION_CAPACITY_EXCEEDED",
                 "category": "Weekly Hours",
-                "message": f"WEEKLY HOURS EXCEED AVAILABLE SLOTS FOR SEM {sem} SEC {sec}",
-                "reason": f"Assigned {sec_hours[(sem, sec)]} hours, but only {total_weekly_slots} teaching slots exist across {', '.join(active_days)}.",
+                "message": f"WEEKLY HOURS EXCEED AVAILABLE SLOTS FOR {cls_lbl}",
+                "reason": f"Assigned {sec_hours[(dept, sem, sec)]} hours, but only {total_weekly_slots} teaching slots exist across {', '.join(active_days)}.",
                 "suggestion": "Reduce weekly hours or enable Saturday classes in Step 9.",
                 "step": 7,
             })
 
-        # Check distinct lab subjects vs working days (Improvement 1)
-        distinct_labs = sec_lab_subjects[(sem, sec)]
+        distinct_labs = sec_lab_subjects[(dept, sem, sec)]
         if len(distinct_labs) > len(active_days):
             lab_names = ", ".join(subjects_map[sid]["name"] for sid in sorted(distinct_labs) if sid in subjects_map)
             errors.append({
                 "error_code": "DIFFERENT_LAB_DAYS_IMPOSSIBLE",
                 "category": "Lab Day Separation",
-                "message": f"TOO MANY DIFFERENT LAB SUBJECTS FOR SEM {sem} SEC {sec}",
+                "message": f"TOO MANY DIFFERENT LAB SUBJECTS FOR {cls_lbl}",
                 "reason": (
-                    f"Semester {sem} Section {sec} has {len(distinct_labs)} different lab subjects ({lab_names}), "
+                    f"{cls_lbl} has {len(distinct_labs)} different lab subjects ({lab_names}), "
                     f"but only {len(active_days)} working day(s) ({', '.join(active_days)}). "
                     "Two different lab subjects in the same section can never be scheduled on the same day."
                 ),
@@ -261,7 +377,6 @@ def validate_inputs(
                 "step": 7,
             })
 
-    # Check faculty capacity vs their available active slots
     for fac_id, hrs in fac_hours.items():
         fac = faculty_map[fac_id]
         fac_avail_count = 0
@@ -311,10 +426,19 @@ def compute_faculty_workload(
     faculty_map: Dict[str, Dict[str, Any]],
     active_days: List[str],
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Compute workload report and soft relaxation warnings."""
+    """Compute workload report and soft relaxation warnings (merged classes counted ONCE)."""
     fac_entries: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    seen_merged_slots: Set[Tuple[str, str, int, str]] = set()
     for e in entries:
-        fac_entries[str(e["faculty_id"])].append(e)
+        fac_id = str(e["faculty_id"])
+        mg_id = str(e.get("merge_group_id") or "").strip()
+        p_val = e.get("period_index")
+        if mg_id and p_val is not None and (isinstance(p_val, int) or str(p_val).isdigit()):
+            dedup_key = (fac_id, str(e["day"]), int(p_val), mg_id)
+            if dedup_key in seen_merged_slots:
+                continue
+            seen_merged_slots.add(dedup_key)
+        fac_entries[fac_id].append(e)
 
     workload_report: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
@@ -335,21 +459,25 @@ def compute_faculty_workload(
                 if x.get("period_index") is not None and (isinstance(x.get("period_index"), int) or str(x.get("period_index")).isdigit())
             ]
             ordered = sorted(valid_day_items, key=lambda x: int(x["period_index"]))
-            # Group continuous same-lab sessions as one teaching block, or check period-to-period transitions
-            # Rule: if faculty teaches period p and period p+1:
-            # - If it's the SAME lab session (same lab_session_id != '' or same subject & section & is_lab), it's one 2-hr lab block.
-            # - Otherwise (different class/subject/section, OR across morning break P2->P3, OR across lunch P4->P5),
-            #   there is NO 1-hour relaxation period between them!
             for idx in range(len(ordered) - 1):
                 cur = ordered[idx]
                 nxt = ordered[idx + 1]
                 p1 = int(cur["period_index"])
                 p2 = int(nxt["period_index"])
+                cur_mg = str(cur.get("merge_group_id") or "").strip()
+                nxt_mg = str(nxt.get("merge_group_id") or "").strip()
+                same_group = (
+                    (cur_mg and cur_mg == nxt_mg)
+                    or (
+                        str(cur.get("department") or "") == str(nxt.get("department") or "")
+                        and cur.get("semester") == nxt.get("semester")
+                        and cur.get("section") == nxt.get("section")
+                    )
+                )
                 same_lab_block = (
                     bool(cur.get("is_lab"))
                     and bool(nxt.get("is_lab"))
-                    and cur.get("semester") == nxt.get("semester")
-                    and cur.get("section") == nxt.get("section")
+                    and same_group
                     and cur.get("subject_id") == nxt.get("subject_id")
                     and (
                         (cur.get("lab_session_id") and cur.get("lab_session_id") == nxt.get("lab_session_id"))
@@ -368,6 +496,8 @@ def compute_faculty_workload(
                         gap_note = f" (Note: {FIXED_LUNCH_BREAK} lunch is 45 mins and does not count as a 1-hour free teaching period.)"
                     cur_label = cur.get("subject_code") or cur.get("subject_name") or "Subject"
                     nxt_label = nxt.get("subject_code") or nxt.get("subject_name") or "Subject"
+                    cur_cls = cur.get("merge_group_label") or format_class_label(str(cur.get("department") or ""), int(cur["semester"]), str(cur["section"]))
+                    nxt_cls = nxt.get("merge_group_label") or format_class_label(str(nxt.get("department") or ""), int(nxt["semester"]), str(nxt["section"]))
                     warnings.append({
                         "error_code": "FACULTY_RELAXATION_NOT_MET",
                         "category": "Faculty Relaxation (Soft Preference)",
@@ -375,12 +505,12 @@ def compute_faculty_workload(
                         "faculty_name": fac["name"],
                         "day": d,
                         "message": f"Consecutive teaching periods for {fac['name']} on {d}",
-                        "first_assignment": _format_assignment_info(cur, ""),
-                        "second_assignment": _format_assignment_info(nxt, ""),
+                        "first_assignment": _format_assignment_info(cur, str(cur.get("department") or "")),
+                        "second_assignment": _format_assignment_info(nxt, str(nxt.get("department") or "")),
                         "reason": (
-                            f"{fac['name']} teaches {cur_label} (Sem {cur['semester']} {cur['section']}) at "
+                            f"{fac['name']} teaches {cur_label} ({cur_cls}) at "
                             f"{PERIOD_INDEX_TO_LABEL.get(p1)} followed immediately by {nxt_label} "
-                            f"(Sem {nxt['semester']} {nxt['section']}) at {PERIOD_INDEX_TO_LABEL.get(p2)} without a 1-hour free teaching period.{gap_note}"
+                            f"({nxt_cls}) at {PERIOD_INDEX_TO_LABEL.get(p2)} without a 1-hour free teaching period.{gap_note}"
                         ),
                         "suggestion": "Optional preference: move one class if a 1-hour gap is desired (not a mandatory error).",
                     })
@@ -427,21 +557,34 @@ def validate_timetable(
 
     # Trackers for clash checks
     faculty_slot_map: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
-    section_slot_map: Dict[Tuple[int, str, str, int], Dict[str, Any]] = {}
+    section_slot_map: Dict[Tuple[str, int, str, str, int], Dict[str, Any]] = {}
     room_slot_map: Dict[Tuple[int, str, int], Dict[str, Any]] = {}
 
     # Trackers for weekly hours & lab rules
-    scheduled_hours: Dict[Tuple[int, str, int], int] = defaultdict(int)
-    # (sem, sec, day) -> dict of subject_id -> list[entries] for lab subjects
-    section_day_labs: Dict[Tuple[int, str, str], Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    scheduled_hours: Dict[Tuple[str, int, str, int], int] = defaultdict(int)
+    # (dept, sem, sec, day) -> dict of subject_id -> list[entries] for lab subjects
+    section_day_labs: Dict[Tuple[str, int, str, str], Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    # merge_group_id -> list of (dept, sem, sec, day, p_idx, subj_id, fac_id, room_id, entry)
+    merged_entries_by_group: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
 
-    # Build expected assignment map
-    assignment_map: Dict[Tuple[int, str, int], Dict[str, Any]] = {}
+    # Build expected assignment map (only for selected semesters & departments)
+    active_sem_set = {int(s) for s in (setup_data.get("semesters") or [])}
+    active_dept_set = set(get_setup_departments(setup_data))
+    assignment_map: Dict[Tuple[str, int, str, int], Dict[str, Any]] = {}
+    expected_merge_groups: Dict[str, Set[Tuple[str, int, str]]] = defaultdict(set)
     for a in setup_data.get("assignments") or []:
-        key = (int(a["semester"]), str(a["section"]).strip(), int(a["subject_id"]))
+        a_dept = get_item_department(a, setup_data)
+        a_sem = int(a["semester"])
+        if (active_sem_set and a_sem not in active_sem_set) or (active_dept_set and a_dept not in active_dept_set):
+            continue
+        key = (a_dept, a_sem, str(a["section"]).strip(), int(a["subject_id"]))
         assignment_map[key] = a
+        mg_id = str(a.get("merge_group_id") or "").strip()
+        if mg_id:
+            expected_merge_groups[mg_id].add((a_dept, a_sem, str(a["section"]).strip()))
 
     for raw in entries:
+        entry_dept = get_item_department(raw, setup_data)
         day = str(raw.get("day") or "").strip()
         p_raw = raw.get("period_index")
         slot_label = str(raw.get("slot_label") or "")
@@ -454,7 +597,7 @@ def validate_timetable(
                 "day": day,
                 "time": f"Sunday, {slot_label or PERIOD_INDEX_TO_LABEL.get(p_raw, '')}",
                 "message": "SUNDAY CLASSES ARE NOT ALLOWED",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": "Regular classes cannot be scheduled on Sunday.",
                 "suggestion": "Move this class to Monday–Friday (or Saturday if enabled).",
             })
@@ -478,7 +621,7 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {slot_label or 'Break/Lunch'}",
                 "message": title,
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": f"No classes may overlap the fixed non-teaching interval ({FIXED_MORNING_BREAK} or {FIXED_LUNCH_BREAK}).",
                 "suggestion": "Move this class to one of the 6 valid teaching periods.",
             })
@@ -491,7 +634,7 @@ def validate_timetable(
                 "category": "Schedule Timing",
                 "day": day,
                 "message": f"INVALID TEACHING PERIOD INDEX ({p_idx})",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": "There are exactly 6 teaching periods per day (indices 0 to 5).",
                 "suggestion": "Assign a valid period between Period 1 (9:00–10:00 AM) and Period 6 (3:00–4:00 PM).",
             })
@@ -506,7 +649,7 @@ def validate_timetable(
                     "day": day,
                     "time": f"Saturday, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                     "message": "SATURDAY CLASSES ARE DISABLED (AICTE ACTIVITY DEFAULT)",
-                    "first_assignment": _format_assignment_info(raw, department),
+                    "first_assignment": _format_assignment_info(raw, entry_dept),
                     "reason": "Saturday is configured as AICTE ACTIVITY by default and regular classes are disabled.",
                     "suggestion": "Move this class to Monday–Friday or enable Saturday classes in Step 9.",
                 })
@@ -518,7 +661,7 @@ def validate_timetable(
                     "day": day,
                     "time": f"Saturday, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                     "message": f"SATURDAY PERIOD {p_idx + 1} IS NOT ENABLED",
-                    "first_assignment": _format_assignment_info(raw, department),
+                    "first_assignment": _format_assignment_info(raw, entry_dept),
                     "reason": f"Period {p_idx + 1} ({PERIOD_INDEX_TO_LABEL[p_idx]}) is not selected as an active Saturday period.",
                     "suggestion": "Move the class to an enabled Saturday period or update Saturday settings in Step 9.",
                 })
@@ -530,7 +673,7 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                 "message": f"{day.upper()} IS NOT A CONFIGURED WORKING DAY",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": f"{day} is excluded from active working days ({', '.join(active_days)}).",
                 "suggestion": f"Move this class to an active working day ({', '.join(active_days)}).",
             })
@@ -541,6 +684,7 @@ def validate_timetable(
         subj_id = int(raw.get("subject_id"))
         fac_id = str(raw.get("faculty_id") or "")
         room_id = int(raw["room_id"]) if raw.get("room_id") else None
+        cls_lbl = format_class_label(entry_dept, sem, sec)
 
         # 4. Valid Faculty, Subject, Room
         if fac_id not in faculty_map:
@@ -551,7 +695,7 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                 "message": f"UNKNOWN FACULTY ID '{fac_id}'",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": "The assigned faculty member does not exist in the database.",
                 "suggestion": "Assign a valid faculty member.",
             })
@@ -563,7 +707,7 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                 "message": f"UNKNOWN SUBJECT ID '{subj_id}'",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": "The assigned subject does not exist in the database.",
                 "suggestion": "Assign a valid saved subject.",
             })
@@ -575,49 +719,54 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                 "message": f"UNKNOWN ROOM ID '{room_id}'",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": "The assigned classroom or laboratory does not exist.",
                 "suggestion": "Assign a valid classroom or laboratory.",
             })
             continue
 
         # Check assignment validity
-        assign_key = (sem, sec, subj_id)
+        assign_key = (entry_dept, sem, sec, subj_id)
         if assignment_map and assign_key not in assignment_map:
             errors.append({
                 "error_code": "INVALID_SUBJECT_ASSIGNMENT",
                 "category": "Subject Assignment",
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
-                "message": f"UNEXPECTED SUBJECT {subjects_map[subj_id]['code']} IN SEM {sem} SEC {sec}",
-                "first_assignment": _format_assignment_info(raw, department),
-                "reason": f"Subject '{subjects_map[subj_id]['name']}' is not configured in the approved assignments for Semester {sem} Section {sec}.",
+                "message": f"UNEXPECTED SUBJECT {subjects_map[subj_id]['code'] or subjects_map[subj_id]['name']} IN {cls_lbl}",
+                "first_assignment": _format_assignment_info(raw, entry_dept),
+                "reason": f"Subject '{subjects_map[subj_id]['name']}' is not configured in the approved assignments for {cls_lbl}.",
                 "suggestion": "Remove the extra entry or add it to Step 7 subject assignments.",
             })
 
-        # 5. Global Faculty Clash (FACULTY ID + DAY + TIME SLOT)
+        mg_id = str(raw.get("merge_group_id") or "").strip()
+        if mg_id:
+            merged_entries_by_group[mg_id].append({**raw, "department": entry_dept})
+
+        # 5. Global Faculty Clash (exempt ONLY exact same merge_group_id + subject + faculty + room)
         fac_key = (fac_id, day, p_idx)
         if fac_key in faculty_slot_map:
             prev = faculty_slot_map[fac_key]
-            fac = faculty_map[fac_id]
-            errors.append({
-                "error_code": "FACULTY_CLASH",
-                "category": "Global Faculty Clash",
-                "faculty_id": fac_id,
-                "faculty_name": fac["name"],
-                "day": day,
-                "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
-                "message": "FACULTY CLASH DETECTED",
-                "first_assignment": _format_assignment_info(prev, department),
-                "second_assignment": _format_assignment_info(raw, department),
-                "reason": "The same faculty member has been assigned to two different classes at the same time.",
-                "suggestion": "Move one class to another available period or assign another available faculty member.",
-            })
+            if not _same_merge_group(prev, raw):
+                fac = faculty_map[fac_id]
+                errors.append({
+                    "error_code": "FACULTY_CLASH",
+                    "category": "Global Faculty Clash",
+                    "faculty_id": fac_id,
+                    "faculty_name": fac["name"],
+                    "day": day,
+                    "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
+                    "message": "FACULTY CLASH DETECTED",
+                    "first_assignment": _format_assignment_info(prev, get_item_department(prev, setup_data)),
+                    "second_assignment": _format_assignment_info(raw, entry_dept),
+                    "reason": "The same faculty member has been assigned to two different classes at the same time.",
+                    "suggestion": "Move one class to another available period, merge them as a combined class in Step 7, or assign another faculty member.",
+                })
         else:
             faculty_slot_map[fac_key] = raw
 
-        # 6. Section Clash
-        sec_key = (sem, sec, day, p_idx)
+        # 6. Section Clash (scoped by department + semester + section)
+        sec_key = (entry_dept, sem, sec, day, p_idx)
         if sec_key in section_slot_map:
             prev = section_slot_map[sec_key]
             errors.append({
@@ -625,33 +774,34 @@ def validate_timetable(
                 "category": "Section Clash",
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
-                "message": f"SECTION CLASH DETECTED IN SEMESTER {sem} SECTION {sec}",
-                "first_assignment": _format_assignment_info(prev, department),
-                "second_assignment": _format_assignment_info(raw, department),
-                "reason": f"Semester {sem} Section {sec} has two subjects scheduled at the same day and period.",
+                "message": f"SECTION CLASH DETECTED IN {cls_lbl}",
+                "first_assignment": _format_assignment_info(prev, get_item_department(prev, setup_data)),
+                "second_assignment": _format_assignment_info(raw, entry_dept),
+                "reason": f"{cls_lbl} has two subjects scheduled at the same day and period.",
                 "suggestion": "Move one of the subjects to an empty period for this section.",
             })
         else:
             section_slot_map[sec_key] = raw
 
-        # 7. Classroom / Laboratory Clash
+        # 7. Classroom / Laboratory Clash (exempt ONLY exact same merge_group_id + subject + faculty + room)
         if room_id is not None:
             r_key = (room_id, day, p_idx)
             if r_key in room_slot_map:
                 prev = room_slot_map[r_key]
-                room = rooms_map[room_id]
-                is_lab_room = room["room_type"] == "Laboratory"
-                errors.append({
-                    "error_code": "LABORATORY_CLASH" if is_lab_room else "CLASSROOM_CLASH",
-                    "category": "Laboratory Clash" if is_lab_room else "Classroom Clash",
-                    "day": day,
-                    "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
-                    "message": f"{'LABORATORY' if is_lab_room else 'CLASSROOM'} CLASH DETECTED ({room['name']})",
-                    "first_assignment": _format_assignment_info(prev, department),
-                    "second_assignment": _format_assignment_info(raw, department),
-                    "reason": f"{room['room_type']} '{room['name']}' is double-booked at {day}, {PERIOD_INDEX_TO_LABEL[p_idx]}.",
-                    "suggestion": "Move one class to another period or assign a different room/laboratory.",
-                })
+                if not _same_merge_group(prev, raw):
+                    room = rooms_map[room_id]
+                    is_lab_room = room["room_type"] == "Laboratory"
+                    errors.append({
+                        "error_code": "LABORATORY_CLASH" if is_lab_room else "CLASSROOM_CLASH",
+                        "category": "Laboratory Clash" if is_lab_room else "Classroom Clash",
+                        "day": day,
+                        "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
+                        "message": f"{'LABORATORY' if is_lab_room else 'CLASSROOM'} CLASH DETECTED ({room['name']})",
+                        "first_assignment": _format_assignment_info(prev, get_item_department(prev, setup_data)),
+                        "second_assignment": _format_assignment_info(raw, entry_dept),
+                        "reason": f"{room['room_type']} '{room['name']}' is double-booked at {day}, {PERIOD_INDEX_TO_LABEL[p_idx]}.",
+                        "suggestion": "Move one class to another period, merge them as a combined class in Step 7, or assign a different room/laboratory.",
+                    })
             else:
                 room_slot_map[r_key] = raw
 
@@ -667,31 +817,62 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_idx]}",
                 "message": f"FACULTY UNAVAILABLE: {fac['name']}",
-                "first_assignment": _format_assignment_info(raw, department),
+                "first_assignment": _format_assignment_info(raw, entry_dept),
                 "reason": unavail_reason,
                 "suggestion": "Move this class to a slot when the faculty is available, or update faculty availability.",
             })
 
-        scheduled_hours[(sem, sec, subj_id)] += 1
+        scheduled_hours[(entry_dept, sem, sec, subj_id)] += 1
 
-        # Track lab entries per (sem, sec, day)
         assign_ref = assignment_map.get(assign_key, {})
         is_lab = _is_lab_subject({**raw, "lab_duration": assign_ref.get("lab_duration", raw.get("duration", 2))}, subjects_map)
         if is_lab:
-            section_day_labs[(sem, sec, day)][subj_id].append(raw)
+            section_day_labs[(entry_dept, sem, sec, day)][subj_id].append(raw)
+
+    # 8b. Merged Group Synchronization Check
+    for mg_id, target_classes in expected_merge_groups.items():
+        if len(target_classes) < 2:
+            continue
+        group_entries = merged_entries_by_group.get(mg_id, [])
+        slots_by_class: Dict[Tuple[str, int, str], Set[Tuple[str, int]]] = defaultdict(set)
+        fac_room_by_class: Dict[Tuple[str, int, str], Set[Tuple[str, Optional[int], int]]] = defaultdict(set)
+        for ge in group_entries:
+            ck = (ge["department"], int(ge["semester"]), str(ge["section"]).strip())
+            slots_by_class[ck].add((str(ge["day"]), int(ge["period_index"])))
+            fac_room_by_class[ck].add((
+                str(ge["faculty_id"]),
+                int(ge["room_id"]) if ge.get("room_id") else None,
+                int(ge["subject_id"]),
+            ))
+        slot_sets = [frozenset(slots_by_class.get(ck, set())) for ck in sorted(target_classes)]
+        meta_sets = [frozenset(fac_room_by_class.get(ck, set())) for ck in sorted(target_classes)]
+        if len(set(slot_sets)) > 1 or len(set(meta_sets)) > 1:
+            joined = ", ".join(format_class_label(d, s, sec) for (d, s, sec) in sorted(target_classes))
+            first_e = group_entries[0] if group_entries else None
+            errors.append({
+                "error_code": "MERGED_GROUP_MISMATCH",
+                "category": "Merged Classes",
+                "message": f"MERGED CLASS SCHEDULE MISMATCH ({mg_id})",
+                "first_assignment": _format_assignment_info(first_e, first_e["department"]) if first_e else None,
+                "reason": (
+                    f"Merged classes ({joined}) must share the exact same time slots, subject, faculty, and room."
+                ),
+                "suggestion": "Regenerate the timetable or move all merged classes together to the same slot.",
+            })
 
     # 9. Exact Weekly Hours Check
-    for (sem, sec, subj_id), a in assignment_map.items():
+    for (a_dept, sem, sec, subj_id), a in assignment_map.items():
         expected_h = int(a["weekly_hours"])
-        actual_h = scheduled_hours.get((sem, sec, subj_id), 0)
+        actual_h = scheduled_hours.get((a_dept, sem, sec, subj_id), 0)
         if actual_h != expected_h:
             subj_label = a["subject_code"] or a["subject_name"]
+            cls_lbl = format_class_label(a_dept, sem, sec)
             errors.append({
                 "error_code": "WEEKLY_HOURS_MISMATCH",
                 "category": "Weekly Hours",
-                "message": f"WEEKLY HOURS MISMATCH FOR {subj_label} (SEM {sem} SEC {sec})",
+                "message": f"WEEKLY HOURS MISMATCH FOR {subj_label} ({cls_lbl})",
                 "first_assignment": {
-                    "department": department,
+                    "department": a_dept,
                     "semester": sem,
                     "section": sec,
                     "subject_id": subj_id,
@@ -704,9 +885,9 @@ def validate_timetable(
                 "suggestion": f"Schedule exactly {expected_h} period(s) per week for this subject.",
             })
 
-    # 10. Lab Consecutive Periods & Same-Faculty/Same-Room Checks + NEW RULE (Different Lab Subjects on Different Days)
-    for (sem, sec, day), labs_by_subj in sorted(section_day_labs.items()):
-        # NEW MANDATORY RULE: Two different lab subjects in the same (semester, section) must NEVER be on the same day!
+    # 10. Lab Consecutive Periods & Separate Lab Days Rule (per department, semester, section)
+    for (l_dept, sem, sec, day), labs_by_subj in sorted(section_day_labs.items()):
+        cls_lbl = format_class_label(l_dept, sem, sec)
         distinct_subj_ids = sorted(labs_by_subj.keys())
         if len(distinct_subj_ids) > 1:
             first_subj = distinct_subj_ids[0]
@@ -724,10 +905,10 @@ def validate_timetable(
                 "day": day,
                 "time": f"{day}",
                 "message": f"TWO DIFFERENT LAB SUBJECTS SCHEDULED ON THE SAME DAY ({day.upper()})",
-                "first_assignment": _format_assignment_info(first_entry, department),
-                "second_assignment": _format_assignment_info(second_entry, department),
+                "first_assignment": _format_assignment_info(first_entry, l_dept),
+                "second_assignment": _format_assignment_info(second_entry, l_dept),
                 "reason": (
-                    f"Semester {sem} Section {sec} has {len(distinct_subj_ids)} different laboratory subjects scheduled on {day}: "
+                    f"{cls_lbl} has {len(distinct_subj_ids)} different laboratory subjects scheduled on {day}: "
                     f"{all_lab_names}. Different laboratory subjects belonging to the same semester and section must be scheduled on different working days."
                 ),
                 "suggestion": (
@@ -736,15 +917,13 @@ def validate_timetable(
                 ),
             })
 
-        # Consecutive lab period rules for each lab subject on this day
         for subj_id, lab_entries in labs_by_subj.items():
-            assign_ref = assignment_map.get((sem, sec, subj_id), {})
+            assign_ref = assignment_map.get((l_dept, sem, sec, subj_id), {})
             expected_dur = int(assign_ref.get("lab_duration") or 2)
             ordered = sorted(lab_entries, key=lambda x: int(x["period_index"]))
             periods = [int(x["period_index"]) for x in ordered]
 
             if expected_dur == 2:
-                # Must decompose cleanly into valid 2-period blocks (0,1), (2,3), (4,5)
                 if len(periods) % 2 != 0:
                     lbl = ordered[0].get("subject_code") or ordered[0].get("subject_name") or "Lab"
                     errors.append({
@@ -753,7 +932,7 @@ def validate_timetable(
                         "day": day,
                         "time": f"{day}, {PERIOD_INDEX_TO_LABEL[periods[0]]}",
                         "message": f"INCOMPLETE LAB SESSION FOR {lbl} ON {day.upper()}",
-                        "first_assignment": _format_assignment_info(ordered[0], department),
+                        "first_assignment": _format_assignment_info(ordered[0], l_dept),
                         "reason": f"A normal lab session must occupy 2 consecutive teaching periods, but {len(periods)} period(s) were found on {day}.",
                         "suggestion": "Schedule both consecutive periods of the lab session together (e.g., 9:00–11:00 AM, 11:15 AM–1:15 PM, or 2:00–4:00 PM).",
                     })
@@ -770,8 +949,8 @@ def validate_timetable(
                                 "day": day,
                                 "time": f"{day}, {PERIOD_INDEX_TO_LABEL[p_a]} & {PERIOD_INDEX_TO_LABEL[p_b]}",
                                 "message": f"NON-CONSECUTIVE LAB PERIODS FOR {lbl} ON {day.upper()}",
-                                "first_assignment": _format_assignment_info(e_a, department),
-                                "second_assignment": _format_assignment_info(e_b, department),
+                                "first_assignment": _format_assignment_info(e_a, l_dept),
+                                "second_assignment": _format_assignment_info(e_b, l_dept),
                                 "reason": (
                                     f"Morning break ({FIXED_MORNING_BREAK}) or lunch ({FIXED_LUNCH_BREAK}) cannot fall between two lab periods."
                                     if break_crossed
@@ -785,8 +964,8 @@ def validate_timetable(
                                 "category": "Lab Continuity",
                                 "day": day,
                                 "message": f"DIFFERENT FACULTY ASSIGNED WITHIN SAME LAB SESSION ({e_a['subject_code']})",
-                                "first_assignment": _format_assignment_info(e_a, department),
-                                "second_assignment": _format_assignment_info(e_b, department),
+                                "first_assignment": _format_assignment_info(e_a, l_dept),
+                                "second_assignment": _format_assignment_info(e_b, l_dept),
                                 "reason": "The same faculty member must remain assigned throughout both consecutive periods of a lab session.",
                                 "suggestion": "Assign the same faculty member to both periods of the lab.",
                             })
@@ -796,8 +975,8 @@ def validate_timetable(
                                 "category": "Lab Continuity",
                                 "day": day,
                                 "message": f"DIFFERENT LABORATORY ASSIGNED WITHIN SAME LAB SESSION ({e_a['subject_code']})",
-                                "first_assignment": _format_assignment_info(e_a, department),
-                                "second_assignment": _format_assignment_info(e_b, department),
+                                "first_assignment": _format_assignment_info(e_a, l_dept),
+                                "second_assignment": _format_assignment_info(e_b, l_dept),
                                 "reason": "The same laboratory room must be reserved for both consecutive periods of a lab session.",
                                 "suggestion": "Reserve the same laboratory for both periods.",
                             })
@@ -829,8 +1008,9 @@ def suggest_alternatives_for_entry(
     subjects_map: Dict[int, Dict[str, Any]],
     rooms_map: Dict[int, Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Find up to 5 valid alternative (day, period_index) slots for moving target_entry."""
+    """Find up to 6 valid alternative (day, period_index) slots for moving target_entry (or its whole merge group)."""
     active_slots = get_active_slots_for_setup(setup_data)
+    target_dept = get_item_department(target_entry, setup_data)
     sem = int(target_entry["semester"])
     sec = str(target_entry["section"]).strip()
     subj_id = int(target_entry["subject_id"])
@@ -838,42 +1018,68 @@ def suggest_alternatives_for_entry(
     room_id = int(target_entry["room_id"]) if target_entry.get("room_id") else None
     is_lab = _is_lab_subject(target_entry, subjects_map)
     duration = 2 if is_lab else 1
-
-    # Exclude the entry(ies) being moved from current busy sets
+    mg_id = str(target_entry.get("merge_group_id") or "").strip()
     lab_sess_id = target_entry.get("lab_session_id") or ""
-    remaining = [
-        e for e in entries
-        if not (
-            int(e["semester"]) == sem
-            and str(e["section"]).strip() == sec
+
+    if mg_id:
+        moving_targets = sorted({
+            (get_item_department(e, setup_data), int(e["semester"]), str(e["section"]).strip())
+            for e in entries
+            if str(e.get("merge_group_id") or "").strip() == mg_id
             and e["day"] == target_entry["day"]
             and (
                 int(e["period_index"]) == int(target_entry["period_index"])
                 or (is_lab and lab_sess_id and e.get("lab_session_id") == lab_sess_id)
             )
-        )
-    ]
+        }) or [(target_dept, sem, sec)]
+        remaining = [
+            e for e in entries
+            if not (
+                str(e.get("merge_group_id") or "").strip() == mg_id
+                and e["day"] == target_entry["day"]
+                and (
+                    int(e["period_index"]) == int(target_entry["period_index"])
+                    or (is_lab and lab_sess_id and e.get("lab_session_id") == lab_sess_id)
+                )
+            )
+        ]
+    else:
+        moving_targets = [(target_dept, sem, sec)]
+        remaining = [
+            e for e in entries
+            if not (
+                get_item_department(e, setup_data) == target_dept
+                and int(e["semester"]) == sem
+                and str(e["section"]).strip() == sec
+                and e["day"] == target_entry["day"]
+                and (
+                    int(e["period_index"]) == int(target_entry["period_index"])
+                    or (is_lab and lab_sess_id and e.get("lab_session_id") == lab_sess_id)
+                )
+            )
+        ]
 
-    sec_busy = {(int(e["semester"]), str(e["section"]).strip(), e["day"], int(e["period_index"])) for e in remaining}
+    sec_busy = {
+        (get_item_department(e, setup_data), int(e["semester"]), str(e["section"]).strip(), e["day"], int(e["period_index"]))
+        for e in remaining
+    }
     fac_busy = {(str(e["faculty_id"]), e["day"], int(e["period_index"])) for e in remaining}
     room_busy = {(int(e["room_id"]), e["day"], int(e["period_index"])) for e in remaining if e.get("room_id")}
     day_labs = defaultdict(set)
     for e in remaining:
         if _is_lab_subject(e, subjects_map):
-            day_labs[(int(e["semester"]), str(e["section"]).strip(), e["day"])].add(int(e["subject_id"]))
+            day_labs[(get_item_department(e, setup_data), int(e["semester"]), str(e["section"]).strip(), e["day"])].add(int(e["subject_id"]))
 
     fac = faculty_map.get(fac_id, {})
     suggestions = []
     for d, periods in active_slots.items():
         if duration == 2:
-            if is_lab:
-                other_labs = day_labs[(sem, sec, d)] - {subj_id}
-                if other_labs:
-                    continue
+            if is_lab and any((day_labs[(td, ts, tsec, d)] - {subj_id}) for (td, ts, tsec) in moving_targets):
+                continue
             for p_a, p_b in VALID_LAB_PAIRS:
                 if p_a not in periods or p_b not in periods:
                     continue
-                if any((sem, sec, d, p) in sec_busy for p in (p_a, p_b)):
+                if any((td, ts, tsec, d, p) in sec_busy for (td, ts, tsec) in moving_targets for p in (p_a, p_b)):
                     continue
                 if any((fac_id, d, p) in fac_busy for p in (p_a, p_b)):
                     continue
@@ -888,7 +1094,7 @@ def suggest_alternatives_for_entry(
                 })
         else:
             for p in periods:
-                if (sem, sec, d, p) in sec_busy:
+                if any((td, ts, tsec, d, p) in sec_busy for (td, ts, tsec) in moving_targets):
                     continue
                 if (fac_id, d, p) in fac_busy:
                     continue
