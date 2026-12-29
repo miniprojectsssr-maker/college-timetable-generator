@@ -1772,7 +1772,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 Fixed College Non-Teaching Breaks (Locked)
               </div>
               <div className="text-xs text-slate-700 dark:text-slate-300">
-                Morning Break: <strong>11:00–11:15 AM</strong> · Lunch Break: <strong>1:15–2:00 PM</strong> · Sunday:{' '}
+                1st Hour: <strong>9:00–10:00 AM (Filled, never free when possible)</strong> · Morning Break:{' '}
+                <strong>11:00–11:15 AM</strong> · Lunch Break: <strong>1:15–2:00 PM</strong> · Sunday:{' '}
                 <strong>Closed (No Regular Classes)</strong>
               </div>
             </div>

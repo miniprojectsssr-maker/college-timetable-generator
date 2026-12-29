@@ -44,10 +44,26 @@ def _score_solution(
     active_days: List[str],
     prefer_relaxation: bool,
     previous_slot_map: Optional[Dict[Tuple[str, int, str, str, int], int]] = None,
+    first_hour_days: Optional[List[str]] = None,
 ) -> float:
     """Compute soft-constraint quality score (higher is better)."""
     day_to_idx = {d: i for i, d in enumerate(active_days)}
     score = 0.0
+
+    # 0. Strongly prioritize having a class in the 1st hour (period_index == 0) on every active day
+    f_days = first_hour_days if first_hour_days is not None else active_days
+    if f_days and entries:
+        sec_first_hours: Dict[Tuple[str, int, str], Set[str]] = defaultdict(set)
+        for e in entries:
+            sec_key = (str(e.get("department") or "").strip(), int(e["semester"]), str(e["section"]).strip())
+            if sec_key not in sec_first_hours:
+                sec_first_hours[sec_key] = set()
+            if int(e["period_index"]) == 0:
+                sec_first_hours[sec_key].add(str(e["day"]))
+        for _sec_key, filled_days in sec_first_hours.items():
+            filled_count = sum(1 for d in f_days if d in filled_days)
+            missing_count = len(f_days) - filled_count
+            score += filled_count * 500.0 - missing_count * 500.0
 
     # 1. Consecutive working days for distinct labs in each (department, semester, section)
     sec_lab_days: Dict[Tuple[str, int, str], Dict[int, Set[int]]] = defaultdict(lambda: defaultdict(set))
@@ -466,6 +482,33 @@ def generate_timetable(
                 (get_item_department(pe, setup_data), int(pe["semester"]), str(pe["section"]).strip(), str(pe["day"]), int(pe["period_index"]))
             ] = int(pe["subject_id"])
 
+    # Identify active 1st-hour days & sections with enough sessions to cover every 1st hour
+    first_hour_days = [d for d in active_days if 0 in active_slots[d]]
+    sec_fixed_first_days: Dict[Tuple[str, int, str], Set[str]] = defaultdict(set)
+    for fe in normalized_fixed_entries:
+        if int(fe["period_index"]) == 0:
+            sec_fixed_first_days[(fe["department"], int(fe["semester"]), str(fe["section"]).strip())].add(str(fe["day"]))
+    sec_task_count: Dict[Tuple[str, int, str], int] = defaultdict(int)
+    sec_day_can_cover_p0: Dict[Tuple[str, int, str], Set[str]] = defaultdict(set)
+    for idx, t in enumerate(tasks):
+        dom_p0_days = {d for (d, ps) in task_domains[idx] if 0 in ps}
+        for target_key in t["targets"]:
+            sec_task_count[target_key] += 1
+            sec_day_can_cover_p0[target_key].update(dom_p0_days)
+
+    required_first_hour_sections: Set[Tuple[str, int, str]] = set()
+    if first_hour_days:
+        all_sec_keys = set(sec_task_count.keys()) | set(sec_fixed_first_days.keys())
+        for sec_key in all_sec_keys:
+            fixed_f = sec_fixed_first_days.get(sec_key, set())
+            missing_f = [d for d in first_hour_days if d not in fixed_f]
+            if not missing_f:
+                required_first_hour_sections.add(sec_key)
+                continue
+            can_cover_all = all(d in sec_day_can_cover_p0.get(sec_key, set()) for d in missing_f)
+            if can_cover_all and sec_task_count.get(sec_key, 0) >= len(missing_f):
+                required_first_hour_sections.add(sec_key)
+
     start_time = time.monotonic()
     best_solution: Optional[List[Dict[str, Any]]] = None
     best_score = float("-inf")
@@ -569,6 +612,10 @@ def generate_timetable(
         fac_id, subj_id = t["faculty_id"], t["subject_id"]
         d_idx = day_to_idx.get(d, 0)
 
+        # Strongly prioritize filling the 1st hour (period_index == 0) so mornings are never free
+        if 0 in ps:
+            s += 260.0
+
         if t["is_lab"]:
             for (td, ts, tsec) in targets:
                 existing_subj_days = section_lab_day_indices[(td, ts, tsec)]
@@ -618,7 +665,20 @@ def generate_timetable(
             s += rng.uniform(0.0, jitter)
         return s
 
-    def run_attempt(seed: int, jitter: float, node_budget: int, time_budget_end: float) -> Tuple[Optional[List[Dict[str, Any]]], bool]:
+    def has_all_required_first_hours() -> bool:
+        for (td, ts, tsec) in required_first_hour_sections:
+            for d in first_hour_days:
+                if (td, ts, tsec, d, 0) not in section_busy:
+                    return False
+        return True
+
+    def run_attempt(
+        seed: int,
+        jitter: float,
+        node_budget: int,
+        time_budget_end: float,
+        require_first_hours: bool = False,
+    ) -> Tuple[Optional[List[Dict[str, Any]]], bool]:
         rng = random.Random(seed)
         chosen: Dict[int, Tuple[str, Tuple[int, ...]]] = {}
         remaining = list(indexed_tasks)
@@ -641,11 +701,34 @@ def generate_timetable(
                 return False
 
             if depth == len(remaining):
+                if require_first_hours and not has_all_required_first_hours():
+                    return False
                 entries = build_entries(chosen)
                 sig = timetable_signature(entries)
                 if sig in exclude_signatures:
                     return False
                 return True
+
+            # Forward-check: if enforcing non-empty 1st hours, ensure remaining tasks can still cover missing ones
+            if require_first_hours and required_first_hour_sections:
+                rem_left = len(remaining) - depth
+                needed_by_sec: Dict[Tuple[str, int, str], int] = {}
+                for sec_key in required_first_hour_sections:
+                    td, ts, tsec = sec_key
+                    missing = sum(1 for d in first_hour_days if (td, ts, tsec, d, 0) not in section_busy)
+                    if missing > rem_left:
+                        return False
+                    if missing > 0:
+                        needed_by_sec[sec_key] = missing
+                if needed_by_sec:
+                    rem_count_by_sec: Dict[Tuple[str, int, str], int] = defaultdict(int)
+                    for pos in range(depth, len(remaining)):
+                        for target_key in tasks[remaining[pos]]["targets"]:
+                            if target_key in needed_by_sec:
+                                rem_count_by_sec[target_key] += 1
+                    for sec_key, missing in needed_by_sec.items():
+                        if rem_count_by_sec.get(sec_key, 0) < missing:
+                            return False
 
             best_pos = depth
             best_cands: Optional[List[Tuple[str, Tuple[int, ...]]]] = None
@@ -699,27 +782,44 @@ def generate_timetable(
     num_attempts = 10 if exclude_signatures else 6
     deadline = start_time + time_limit_seconds
 
-    for attempt in range(num_attempts):
-        if time.monotonic() >= deadline and best_solution is not None:
-            break
-        remaining_time = max(0.25, deadline - time.monotonic())
-        per_attempt_end = min(deadline, time.monotonic() + (remaining_time if attempt == num_attempts - 1 else min(0.9, remaining_time)))
-        jitter = 0.0 if attempt == 0 else (30.0 if exclude_signatures else 14.0)
-        sol, exhausted = run_attempt(
-            seed=attempt * 97,
-            jitter=jitter,
-            node_budget=150000 if attempt == 0 else 50000,
-            time_budget_end=per_attempt_end,
-        )
-        if sol is not None:
-            sc = _score_solution(sol, active_days, prefer_relaxation, previous_slot_map if exclude_signatures else None)
-            if sc > best_score:
-                best_score = sc
-                best_solution = sol
-            if attempt >= 3 and best_solution is not None:
+    def execute_phase(strict_first_hour: bool) -> None:
+        nonlocal best_solution, best_score
+        for attempt in range(num_attempts):
+            if time.monotonic() >= deadline and best_solution is not None:
                 break
-        elif exhausted and attempt == 0:
-            break
+            remaining_time = max(0.25, deadline - time.monotonic())
+            per_attempt_end = min(deadline, time.monotonic() + (remaining_time if attempt == num_attempts - 1 else min(0.9, remaining_time)))
+            jitter = 0.0 if attempt == 0 else (30.0 if exclude_signatures else 14.0)
+            sol, exhausted = run_attempt(
+                seed=attempt * 97,
+                jitter=jitter,
+                node_budget=150000 if attempt == 0 else 50000,
+                time_budget_end=per_attempt_end,
+                require_first_hours=strict_first_hour,
+            )
+            if sol is not None:
+                sc = _score_solution(
+                    sol,
+                    active_days,
+                    prefer_relaxation,
+                    previous_slot_map if exclude_signatures else None,
+                    first_hour_days,
+                )
+                if sc > best_score:
+                    best_score = sc
+                    best_solution = sol
+                if attempt >= 3 and best_solution is not None:
+                    break
+            elif exhausted and attempt == 0:
+                break
+
+    # Pass 1: Strictly ensure 1st hour (period 0) is never free for sections with enough sessions
+    if required_first_hour_sections:
+        execute_phase(strict_first_hour=True)
+
+    # Pass 2: Fallback (maximize filled 1st hours) only if strict 1st-hour coverage was impossible
+    if best_solution is None:
+        execute_phase(strict_first_hour=False)
 
     if best_solution is None:
         if exclude_signatures:

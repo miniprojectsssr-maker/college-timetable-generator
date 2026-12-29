@@ -774,6 +774,68 @@ class TimetableSystemTests(unittest.TestCase):
             self.assertNotIn("Sem 1", er["message"])
             self.assertNotIn("Sem 3", er["message"])
 
+    def test_23_first_hour_never_free_on_active_days(self):
+        d = self._seed_base_entities()
+        s_cn = self.db.create_subject({"code": "CS502", "name": "CN", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 3})
+        s_se = self.db.create_subject({"code": "CS503", "name": "SE", "department": "CSE", "semester": 5, "subject_type": "Theory", "default_weekly_hours": 3})
+        setup = self.db.save_setup_progress({
+            "college_name": "First Hour Check",
+            "department": "CSE",
+            "departments": ["CSE"],
+            "semester_group": "odd",
+            "semesters": [5],
+            "sections": {"5": ["A"]},
+            "sections_by_dept": {"CSE": {"5": ["A"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dbms"]["id"], "weekly_hours": 3, "faculty_id": "FAC02", "room_id": d["r1"]["id"]},
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": s_cn["id"], "weekly_hours": 3, "faculty_id": "FAC03", "room_id": d["r1"]["id"]},
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": s_se["id"], "weekly_hours": 3, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dsa_lab"]["id"], "weekly_hours": 2, "faculty_id": "FAC02", "room_id": d["lab1"]["id"], "lab_duration": 2},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+        p0_days = {e["day"] for e in gen["setup"]["entries"] if int(e["period_index"]) == 0}
+        self.assertEqual(p0_days, {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"})
+        warn_codes = [w["error_code"] for w in gen["validation"]["warnings"]]
+        self.assertNotIn("FIRST_HOUR_FREE", warn_codes)
+
+        # Regenerating must STILL fill every active working day's 1st hour
+        st, regen = self.service.regenerate(setup["id"], {})
+        self.assertEqual(st, 200, regen)
+        self.assertTrue(regen["regenerated"])
+        p0_days_regen = {e["day"] for e in regen["setup"]["entries"] if int(e["period_index"]) == 0}
+        self.assertEqual(p0_days_regen, {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"})
+        self.assertNotIn("FIRST_HOUR_FREE", [w["error_code"] for w in regen["validation"]["warnings"]])
+
+    def test_24_first_hour_fallback_and_warning_when_blocked(self):
+        d = self._seed_base_entities()
+        # Block the sole assigned faculty from Monday Period 0 (9:00-10:00 AM)
+        self.db.update_faculty("FAC01", {"unavailable_slots": [{"day": "Monday", "period_index": 0}]})
+        setup = self.db.save_setup_progress({
+            "department": "CSE",
+            "departments": ["CSE"],
+            "semester_group": "odd",
+            "semesters": [5],
+            "sections": {"5": ["A"]},
+            "sections_by_dept": {"CSE": {"5": ["A"]}},
+            "assignments": [
+                {"department": "CSE", "semester": 5, "section": "A", "subject_id": d["s_dsa"]["id"], "weekly_hours": 6, "faculty_id": "FAC01", "room_id": d["r1"]["id"]},
+            ],
+        })
+        gen = self.service.generate_sample(setup["id"])
+        self.assertTrue(gen["success"], gen)
+        self.assertTrue(gen["validation"]["valid"], gen["validation"]["errors"])
+        p0_days = {e["day"] for e in gen["setup"]["entries"] if int(e["period_index"]) == 0}
+        # Tue-Fri 1st hours MUST still be filled even though Mon Period 0 is blocked!
+        self.assertEqual(p0_days, {"Tuesday", "Wednesday", "Thursday", "Friday"})
+        # If Monday has another class later, FIRST_HOUR_FREE warning is emitted for Monday
+        mon_periods = {int(e["period_index"]) for e in gen["setup"]["entries"] if e["day"] == "Monday"}
+        if mon_periods:
+            self.assertIn("FIRST_HOUR_FREE", [w["error_code"] for w in gen["validation"]["warnings"]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -981,6 +981,33 @@ def validate_timetable(
                                 "suggestion": "Reserve the same laboratory for both periods.",
                             })
 
+    # 10b. First Hour (Period 1: 9:00–10:00 AM) Coverage Warning
+    first_hour_days = [d for d in active_days if 0 in active_slots.get(d, [])]
+    if first_hour_days and entries:
+        sec_day_periods: Dict[Tuple[str, int, str, str], Set[int]] = defaultdict(set)
+        sec_keys_present: Set[Tuple[str, int, str]] = set()
+        for raw in entries:
+            p_val = raw.get("period_index")
+            if p_val is None or (not isinstance(p_val, int) and not str(p_val).isdigit()):
+                continue
+            sk = (get_item_department(raw, setup_data), int(raw["semester"]), str(raw["section"]).strip())
+            sec_keys_present.add(sk)
+            sec_day_periods[(sk[0], sk[1], sk[2], str(raw["day"]).strip())].add(int(p_val))
+        for sk in sorted(sec_keys_present):
+            cls_lbl = format_class_label(sk[0], sk[1], sk[2])
+            for d in first_hour_days:
+                periods_today = sec_day_periods.get((sk[0], sk[1], sk[2], d), set())
+                if periods_today and 0 not in periods_today:
+                    warnings.append({
+                        "error_code": "FIRST_HOUR_FREE",
+                        "category": "First Hour Rule",
+                        "day": d,
+                        "time": f"{d}, {PERIOD_INDEX_TO_LABEL[0]}",
+                        "message": f"1st hour (9:00–10:00 AM) is free for {cls_lbl} on {d}",
+                        "reason": f"{cls_lbl} has classes later on {d}, but Period 1 (9:00–10:00 AM) is empty.",
+                        "suggestion": "Regenerate the timetable or move a class into Period 1 (9:00–10:00 AM) if faculty availability allows.",
+                    })
+
     workload_report, relax_warnings = compute_faculty_workload(entries, faculty_map, active_days)
     warnings.extend(relax_warnings)
 
